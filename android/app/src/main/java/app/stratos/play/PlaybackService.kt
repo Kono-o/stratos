@@ -35,6 +35,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.IOException
 
@@ -56,8 +58,8 @@ class PlaybackService : MediaSessionService() {
     private val graph get() = StratosApp.graph
 
     // Listening time for the current track. Paused time doesn't count.
-    private var countedTrack: String? = null
-    private var listenedMs = 0L
+    private var listening = Listening(null)
+    private class Listening(val trackId: String?) { var ms = 0L; var row: Long? = null; val lock = Mutex() }
 
     override fun onCreate() {
         super.onCreate()
@@ -75,17 +77,20 @@ class PlaybackService : MediaSessionService() {
         restore(player)
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
-                finishCounting()
-                countedTrack = item?.mediaId
+                record(listening)
+                listening = Listening(item?.mediaId)
                 persist(player)
             }
-            override fun onIsPlayingChanged(playing: Boolean) { if (!playing) persist(player) }
+            override fun onIsPlayingChanged(playing: Boolean) { if (!playing) { persist(player); record(listening) } }
         })
-        countedTrack = player.currentMediaItem?.mediaId
+        listening = Listening(player.currentMediaItem?.mediaId)
         scope.launch {
             while (true) {
                 delay(1000)
-                if (player.isPlaying) listenedMs += 1000
+                if (!player.isPlaying) continue
+                listening.ms += 1000
+                // Saved as it goes, so history and the resume point survive the app being killed.
+                if (listening.ms % 10_000 == 0L) { record(listening); persist(player) }
             }
         }
         val open = PendingIntent.getActivity(
@@ -137,13 +142,17 @@ class PlaybackService : MediaSessionService() {
         graph.prefs.queue = SavedQueue(tracks, player.currentMediaItemIndex, player.currentPosition.coerceAtLeast(0))
     }
 
-    private fun finishCounting() {
-        val id = countedTrack
-        val ms = listenedMs
-        listenedMs = 0
+    private fun record(l: Listening) {
+        val id = l.trackId ?: return
+        val ms = l.ms
         // Skipping past something in a few seconds isn't listening to it.
-        if (id != null && ms >= 10_000) graph.scope.launch {
-            graph.library.dao.addPlay(PlayRow(trackId = id, at = System.currentTimeMillis(), listenedMs = ms))
+        if (ms < 10_000) return
+        graph.scope.launch {
+            l.lock.withLock {
+                val row = l.row
+                if (row == null) l.row = graph.library.dao.addPlay(PlayRow(trackId = id, at = System.currentTimeMillis(), listenedMs = ms))
+                else graph.library.dao.setListened(row, ms)
+            }
         }
     }
 
@@ -155,7 +164,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        finishCounting()
+        record(listening)
         session?.run { persist(player); player.release(); release() }
         session = null
         scope.cancel()

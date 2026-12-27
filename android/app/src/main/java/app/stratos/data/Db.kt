@@ -122,7 +122,8 @@ interface StratosDao {
         addItems(trackIds.mapIndexed { i, track -> PlaylistItemRow(playlistId = id, trackId = track, position = i) })
     }
 
-    @Insert suspend fun addPlay(row: PlayRow)
+    @Insert suspend fun addPlay(row: PlayRow): Long
+    @Query("UPDATE plays SET listenedMs = :ms WHERE `key` = :key") suspend fun setListened(key: Long, ms: Long)
     @Query(
         """SELECT t.json FROM tracks t JOIN (SELECT trackId, MAX(at) AS latest FROM plays GROUP BY trackId) p
            ON p.trackId = t.id ORDER BY p.latest DESC LIMIT :limit""",
