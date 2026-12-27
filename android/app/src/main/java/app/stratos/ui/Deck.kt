@@ -185,7 +185,7 @@ private fun NowRow(modifier: Modifier = Modifier) {
             Row(Modifier.weight(1f).clipToBounds().graphicsLayer { translationX = slide.value; alpha = 1f - (abs(slide.value) / size.width).coerceIn(0f, 1f) }, verticalAlignment = Alignment.CenterVertically) {
                 Art(track.art, Modifier.size(44.dp).clip(RoundedCornerShape(Corner.Art)))
                 Column(Modifier.weight(1f).padding(start = 12.dp, end = 10.dp)) {
-                    Text(track.title, Modifier.basicMarquee(iterations = Int.MAX_VALUE), ink, style = Type.Lit, maxLines = 1)
+                    Text(track.title, Modifier.basicMarquee(iterations = if (now.playing) Int.MAX_VALUE else 1), ink, style = Type.Lit, maxLines = 1)
                     Text(track.artist, color = ink.copy(alpha = .8f), style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }

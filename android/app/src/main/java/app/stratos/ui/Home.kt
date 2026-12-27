@@ -64,10 +64,11 @@ fun HomeScreen(padding: PaddingValues) {
             }
         }
 
-        // Until there's a history, the chart fills the crate.
-        val crate = history.ifEmpty { chart.value.orEmpty().take(12) }
+        // Until there's enough of a history, the chart fills up the spindle.
+        val young = history.size < 6
+        val crate = if (young) (history + chart.value.orEmpty()).distinctBy { it.id }.take(12) else history
         if (recent != null) item("recent") {
-            SectionTitle(if (history.isEmpty()) "Start here" else "Recently played", first = true)
+            SectionTitle(if (young) "Start here" else "Recently played", first = true)
             if (crate.isNotEmpty()) Spindle(crate, now.track?.id, now.playing) { i -> if (crate[i].id == now.track?.id) shell.player.toggle() else shell.player.play(crate, i) }
             else if (chart is Load.Failed) Notice("Nothing to show yet", chart.message, action = "Try again") { listOf(chartKey, "albums", "open").forEach(shell::reload) }
             else Box(Modifier.fillMaxWidth().height(336.dp), Alignment.TopCenter) { Disc(null, Modifier.width(236.dp)) }
