@@ -201,6 +201,9 @@ fun Action(text: String, modifier: Modifier = Modifier, @DrawableRes icon: Int? 
     Text(text, color = color, style = Type.Button, maxLines = 1)
 }
 
+/** Fields sit a step away from whatever they are on, so sheets and dialogs swap this for black. */
+val FieldFill = androidx.compose.runtime.compositionLocalOf { Ink.Raised }
+
 @Composable
 fun Field(
     value: String, onChange: (String) -> Unit, hint: String, modifier: Modifier = Modifier, @DrawableRes icon: Int? = null,
@@ -210,7 +213,7 @@ fun Field(
     value, onChange, modifier.fillMaxWidth().semantics { contentDescription = hint }, textStyle = Type.Body.copy(color = Ink.White), cursorBrush = SolidColor(Ink.White),
     singleLine = singleLine, keyboardOptions = keyboard, keyboardActions = actions, visualTransformation = transform,
 ) { inner ->
-    Row(Modifier.background(Ink.Raised).heightIn(min = 52.dp).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.background(FieldFill.current).heightIn(min = 52.dp).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) { Glyph(icon, tint = Ink.Soft, size = 22.dp); Spacer(Modifier.width(12.dp)) }
         Box(Modifier.weight(1f).padding(vertical = 14.dp)) {
             if (value.isEmpty()) Text(hint, color = Ink.Soft, style = Type.Body, maxLines = 1)

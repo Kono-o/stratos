@@ -269,7 +269,7 @@ fun Prompt(title: String, hint: String, confirm: String, onClose: () -> Unit, pa
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 if (body != null) Text(body, color = Ink.Soft, style = Type.Body)
-                Box(Modifier.background(Ink.Black)) { Field(value, { value = it }, hint, transform = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None, keyboard = if (password) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default) }
+                androidx.compose.runtime.CompositionLocalProvider(FieldFill provides Ink.Black) { Field(value, { value = it }, hint, transform = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None, keyboard = if (password) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default) }
             }
         },
         confirmButton = { Action(confirm, enabled = value.isNotBlank()) { onClose(); onDone(value.trim()) } },

@@ -23,12 +23,16 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
@@ -46,7 +50,7 @@ import app.stratos.source.MusicBrainz
 fun Bottom(onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) = ModalBottomSheet(
     onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), shape = RectangleShape, containerColor = Ink.Raised, contentColor = Ink.White,
     scrimColor = Color(0xB3000000), dragHandle = { Box(Modifier.padding(vertical = 12.dp).size(36.dp, 3.dp).background(Ink.Faint)) },
-) { Column(Modifier.verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding().padding(bottom = 16.dp), content = content) }
+) { Column(Modifier.verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding().padding(bottom = 16.dp)) { CompositionLocalProvider(FieldFill provides Ink.Black) { content() } } }
 
 @Composable
 fun Sheets() {
@@ -127,10 +131,12 @@ private fun AddTo(sheet: Sheet.AddTo) {
 private fun NewPlaylist(sheet: Sheet.NewPlaylist) {
     val shell = LocalShell.current
     var name by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
     fun make() { if (name.isNotBlank()) { shell.sheet = null; shell.act { val id = shell.library.createPlaylist(name, sheet.tracks); if (sheet.tracks.isEmpty()) shell.go(PlaylistRoute(id)) else shell.graph.say("Added to $name") } } }
     Column(Modifier.padding(horizontal = Gutter), Arrangement.spacedBy(14.dp)) {
         Text("New playlist", style = Type.Section)
-        Box(Modifier.background(Ink.Black)) { Field(name, { name = it.take(100) }, "Name", keyboard = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Done), actions = KeyboardActions(onDone = { make() })) }
+        Field(name, { name = it.take(100) }, "Name", Modifier.focusRequester(focus), keyboard = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Done), actions = KeyboardActions(onDone = { make() }))
         Action("Create", Modifier.fillMaxWidth(), enabled = name.isNotBlank()) { make() }
     }
 }
@@ -146,8 +152,8 @@ private fun EditPlaylist(id: String) {
     var sure by remember { mutableStateOf(false) }
     Text("Edit playlist", Modifier.padding(horizontal = Gutter), style = Type.Section)
     Column(Modifier.padding(horizontal = Gutter, vertical = 14.dp), Arrangement.spacedBy(10.dp)) {
-        Box(Modifier.background(Ink.Black)) { Field(name, { name = it.take(100) }, "Name") }
-        Box(Modifier.background(Ink.Black)) { Field(about, { about = it.take(500) }, "Description", singleLine = false) }
+        Field(name, { name = it.take(100) }, "Name")
+        Field(about, { about = it.take(500) }, "Description", singleLine = false)
     }
     SettingRow("Public", if (session == null) "Sign in to share playlists" else "Shows on your profile, and anyone with the link can open it", public && session != null) { if (session == null) { shell.sheet = null; shell.go(AuthRoute()) } else public = !public }
     Column(Modifier.padding(horizontal = Gutter, vertical = 14.dp), Arrangement.spacedBy(10.dp)) {
@@ -179,7 +185,7 @@ private fun AddLink(start: String) {
         Text("Add from a link", style = Type.Section)
         Text("Paste a page from Wikimedia Commons, the Internet Archive, or another site yt-dlp can read. Stratos adds it if the uploader gave it a Creative Commons or public domain licence.", color = Ink.Soft, style = Type.Body)
         if (session == null) return@Column Action("Sign in to add links", Modifier.fillMaxWidth()) { shell.sheet = null; shell.go(AuthRoute()) }
-        Box(Modifier.background(Ink.Black)) { Field(link, { link = it.trim() }, "https://", keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri)) }
+        Field(link, { link = it.trim() }, "https://", keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri))
         problem?.let { Text(it, style = Type.Body) }
         Action(if (busy) "Checking the licence" else "Add to library", Modifier.fillMaxWidth(), enabled = link.startsWith("https://") && !busy) {
             busy = true; problem = null

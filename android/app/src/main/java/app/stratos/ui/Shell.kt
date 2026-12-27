@@ -53,6 +53,9 @@ sealed interface Sheet {
     data object Sleep : Sheet
 }
 
+/** The bottom tabs, in order. */
+val tabRoutes = listOf(HomeRoute, SearchRoute, LibraryRoute, ProfileRoute)
+
 enum class Panel { None, Lyrics, Queue }
 
 /** State that outlives any one screen: what's open, what was loaded, and the current search. */
@@ -71,7 +74,17 @@ class Shell(val graph: Graph, val nav: NavHostController, val scope: CoroutineSc
     val cloud get() = graph.cloud
     val catalog get() = graph.catalog
 
-    fun go(route: Any) { playerOpen = false; nav.navigate(route) { launchSingleTop = true } }
+    fun go(route: Any) {
+        playerOpen = false
+        if (route in tabRoutes) openTab(route, restore = false) else nav.navigate(route) { launchSingleTop = true }
+    }
+
+    /** Home is always the bottom of the stack. Every other tab sits on it, and keeps its own pages while you're elsewhere. */
+    fun openTab(route: Any, restore: Boolean = true) {
+        playerOpen = false
+        if (route == HomeRoute) nav.navigate(route) { popUpTo(HomeRoute) { saveState = true }; launchSingleTop = true }
+        else nav.navigate(route) { popUpTo(HomeRoute) { saveState = true }; launchSingleTop = true; restoreState = restore }
+    }
     fun open(album: Album) = go(AlbumRoute(album.id))
     fun importFiles() { sheet = null; pickFiles() }
 

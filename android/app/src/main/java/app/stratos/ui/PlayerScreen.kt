@@ -236,10 +236,9 @@ private fun LyricsPanel() {
                     val current = Lrc.lineAt(lyrics.lines, position + 250)
                     val list = rememberLazyListState()
                     BoxWithConstraints {
-                        val centre = with(androidx.compose.ui.platform.LocalDensity.current) { (maxHeight * .32f).roundToPx() }
                         // Follow the song, but leave the list alone while someone is reading ahead.
-                        LaunchedEffect(current) { if (current >= 0 && !list.isScrollInProgress) list.animateScrollToItem(current, -centre) }
-                        LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(horizontal = Gutter, vertical = maxHeight * .34f)) {
+                        LaunchedEffect(current) { if (current >= 0 && !list.isScrollInProgress) list.animateScrollToItem(current) }
+                        LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(horizontal = Gutter, vertical = maxHeight * .3f)) {
                             items(lyrics.lines.size) { i ->
                                 val line = lyrics.lines[i]
                                 val color by animateColorAsState(if (i == current) Ink.White else Ink.White.copy(alpha = if (i < current) .26f else .42f), tween(220), label = "line")

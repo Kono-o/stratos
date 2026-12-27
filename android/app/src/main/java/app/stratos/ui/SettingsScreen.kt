@@ -126,9 +126,9 @@ private fun ServerSheet(current: Server?, onClose: () -> Unit) {
         Column(Modifier.padding(horizontal = Gutter), Arrangement.spacedBy(10.dp)) {
             Text("Your music server", style = Type.Section)
             Text("Stream a collection you host yourself. Your sign-in stays on this phone.", color = Ink.Soft, style = Type.Body)
-            Box(Modifier.background(Ink.Black)) { Field(address, { address = it.trim() }, "Address", keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri)) }
-            Box(Modifier.background(Ink.Black)) { Field(user, { user = it }, "Username", keyboard = KeyboardOptions(autoCorrectEnabled = false)) }
-            Box(Modifier.background(Ink.Black)) { Field(password, { password = it }, "Password", keyboard = KeyboardOptions(keyboardType = KeyboardType.Password), transform = PasswordVisualTransformation()) }
+            Field(address, { address = it.trim() }, "Address", keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri))
+            Field(user, { user = it }, "Username", keyboard = KeyboardOptions(autoCorrectEnabled = false))
+            Field(password, { password = it }, "Password", keyboard = KeyboardOptions(keyboardType = KeyboardType.Password), transform = PasswordVisualTransformation())
             if (address.startsWith("http://")) Text("This address isn't encrypted. Only use it on a network you trust.", color = Ink.Soft, style = Type.Small)
             problem?.let { Text(it, style = Type.Body) }
             Action(if (busy) "Connecting" else "Connect", Modifier.fillMaxWidth(), enabled = !busy && user.isNotBlank() && password.isNotBlank()) {

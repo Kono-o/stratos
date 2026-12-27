@@ -50,7 +50,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -163,19 +162,14 @@ private fun Screens(shell: Shell, padding: PaddingValues, modifier: Modifier) = 
 @Composable
 private fun NavBar(shell: Shell) {
     val entry by shell.nav.currentBackStackEntryAsState()
-    // A page opened from a tab keeps that tab lit.
-    var current by remember { mutableStateOf(0) }
-    tabs.indexOfFirst { tab -> entry?.destination?.hasRoute(tab.route::class) == true }.let { if (it >= 0) current = it }
+    // A page opened from a tab keeps that tab lit, so look for the tab underneath it.
+    val current = remember(entry) { tabRoutes.indexOfLast { runCatching { shell.nav.getBackStackEntry(it) }.isSuccess }.coerceAtLeast(0) }
     Row(Modifier.fillMaxWidth().background(Ink.Black)) {
         tabs.forEachIndexed { i, tab ->
             val on = i == current
             Column(
                 Modifier.weight(1f).selectable(on, role = Role.Tab) {
-                    shell.nav.navigate(tab.route) {
-                        popUpTo(HomeRoute) { saveState = !on }
-                        launchSingleTop = true
-                        restoreState = !on
-                    }
+                    if (on) shell.nav.popBackStack(tab.route, false) else shell.openTab(tab.route)
                 }.heightIn(min = 60.dp).padding(top = 9.dp, bottom = 7.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {

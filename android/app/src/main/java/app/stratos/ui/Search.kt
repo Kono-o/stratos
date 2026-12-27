@@ -167,7 +167,7 @@ private fun Results(r: SearchResults, padding: PaddingValues) {
                 else if (none && r.failed.isEmpty()) item { Notice("No matches for “${r.query}”", "Check the spelling, or try fewer words.") }
                 if (r.failed.isNotEmpty()) item("failed") {
                     Row(Modifier.fillMaxWidth().padding(start = Gutter, end = 8.dp, top = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("${r.failed.joinToString(" and ")} didn't respond", Modifier.weight(1f), Ink.Soft, style = Type.Small)
+                        Text(if (r.pending == 0 && r.empty) "Couldn't reach any music sources. Songs you've saved still play." else "${r.failed.joinToString(" and ")} didn't respond", Modifier.weight(1f), Ink.Soft, style = Type.Small)
                         Text("Try again", Modifier.clickable { val q = shell.query; shell.results = null; shell.act { shell.catalog.search(q.trim()).collect { if (shell.query == q) shell.results = it } } }.padding(12.dp), style = Type.Button)
                     }
                 }
