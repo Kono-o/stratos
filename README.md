@@ -24,7 +24,7 @@ It needs Android 8 or newer. The liquid metal and artist belt effects use shader
 
 ## Install
 
-Get the APK from [Releases](https://github.com/Kono-o/stratos/releases), open it on your phone, and allow your browser to install apps when Android asks. The first release is on its way; until then, build it yourself as described below.
+Get the APK from [stratos-player.vercel.app](https://stratos-player.vercel.app) or [Releases](https://github.com/Kono-o/stratos/releases), open it on your phone, and allow your browser to install apps when Android asks.
 
 ## Where the music comes from
 
@@ -48,16 +48,16 @@ cd android
 ./gradlew :app:testDebugUnitTest
 ```
 
-Without a `SITE_URL` in `android/backend.properties`, the app builds without accounts, sharing or link import. Everything else works.
+`SITE_URL` in `android/backend.properties` is the server the app talks to. Leave it empty to build without accounts, sharing or link import. Everything else works.
 
 ## Run the server
 
-`web/` holds the accounts API (Hono, Better Auth, Postgres) and the link importer (Python, yt-dlp). It's built for Vercel and any Postgres database, such as Neon, and fits in their free tiers.
+`web/` holds the website, the accounts API (Hono, Better Auth, Postgres) and the link importer (Python, yt-dlp). It's built for Vercel and any Postgres database, such as Neon, and fits in their free tiers.
 
 ```sh
 cd web
 npm install
-npm run dev      # API on localhost:3000 with an in-memory database
+npm run dev      # site and API on localhost:3000 with an in-memory database
 npm test
 npm run check
 ```

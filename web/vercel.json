@@ -8,7 +8,10 @@
     "api/server.ts": { "maxDuration": 30 },
     "api/resolve.py": { "maxDuration": 60 }
   },
-  "rewrites": [{ "source": "/api/((?!resolve$|server$).*)", "destination": "/api/server" }],
+  "rewrites": [
+    { "source": "/api/((?!resolve$|server$).*)", "destination": "/api/server" },
+    { "source": "/((?!api/|404$).+)", "destination": "/404" }
+  ],
   "headers": [
     {
       "source": "/(.*)",
