@@ -3,7 +3,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).parents[1] / "api"))
-from resolve import Refused, is_open, resolve  # noqa: E402
+from resolve import Refused, first_track, is_open, resolve  # noqa: E402
 
 OPEN = {"title": "Song", "uploader": "Ann", "license": "Creative Commons Attribution 4.0", "url": "https://cdn.example/a.mp3"}
 
@@ -29,6 +29,14 @@ class ResolveTest(unittest.TestCase):
         self.refuse(403, license="All rights reserved")
         self.refuse(422, url="http://cdn.example/a.mp3")
         self.refuse(422, url="https://cdn.example/a?ip=1.2.3.4")
+
+    def test_a_release_licence_covers_its_tracks_only_on_the_internet_archive(self):
+        def release(site, **track):
+            return first_track({"extractor_key": site, "license": "cc-by", "entries": [track]}).get("license")
+
+        self.assertEqual(release("ArchiveOrg"), "cc-by")
+        self.assertEqual(release("ArchiveOrg", license="All rights reserved"), "All rights reserved")
+        self.assertIsNone(release("Other"))
 
     def test_refuses_odd_links(self):
         for link in ["http://example.com", "file:///etc/passwd", "https://u:p@example.com", "", None, 7]:

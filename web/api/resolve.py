@@ -44,9 +44,17 @@ def look_up(url):
     }
     with yt_dlp.YoutubeDL(options) as ydl:
         info = ydl.extract_info(url, download=False)
-    if info.get("entries") is not None:
-        info = next(iter(info["entries"]), None) or {}
-    return info
+    return first_track(info)
+
+
+def first_track(info):
+    if info.get("entries") is None:
+        return info
+    track = next(iter(info["entries"]), None) or {}
+    # The Internet Archive puts the licence on the release, and it covers every track on it.
+    if info.get("extractor_key") == "ArchiveOrg" and not track.get("license"):
+        track["license"] = info.get("license")
+    return track
 
 
 def resolve(link, find=look_up):
