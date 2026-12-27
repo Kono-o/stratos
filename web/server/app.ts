@@ -1,0 +1,210 @@
+import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { z } from "zod";
+import { auth } from "./auth.ts";
+import { pool, query } from "./db.ts";
+
+type User = { id: string; name: string; email: string; username?: string | null; bio?: string | null };
+type Env = { Variables: { me: User | null } };
+
+const id = z.string().min(1).max(600);
+const text = (max: number) => z.string().max(max);
+const track = z.object({
+  id, title: text(400), artist: text(400), artistId: id.nullish(), album: text(400).nullish(), albumId: id.nullish(),
+  art: text(1000).nullish(), durationMs: z.number().nonnegative().default(0), genre: text(100).nullish(),
+  licence: text(300).nullish(), canSave: z.boolean().default(false), page: text(1000).nullish(),
+});
+const sync = z.object({
+  playlists: z.array(z.object({
+    id: z.uuid(), name: z.string().trim().min(1).max(100), description: text(500).default(""), isPublic: z.boolean().default(false),
+    updatedAt: z.number().int(), deleted: z.boolean().default(false), tracks: z.array(track).max(2000),
+  })).max(500).default([]),
+  saved: z.array(z.object({
+    kind: z.enum(["track", "album", "artist"]), itemId: id, data: z.record(z.string(), z.unknown()), at: z.number().int(), removed: z.boolean().default(false),
+  })).max(5000).default([]),
+});
+
+const PERSON = `u.id, u.username as handle, u.name, coalesce(u.bio, '') as bio,
+  (select count(*)::int from follows where followee = u.id) as followers,
+  (select count(*)::int from follows where follower = u.id) as following,
+  exists(select 1 from follows where follower = $1 and followee = u.id) as "isFollowed"`;
+// Someone who blocked you, or whom you blocked, is simply not there.
+const VISIBLE = `u.username is not null and not exists (
+  select 1 from blocks b where (b.blocker = u.id and b.blocked = $1) or (b.blocker = $1 and b.blocked = u.id))`;
+const LIST = `p.id, p.name, p.description, p.is_public as "isPublic", p.updated_at::float8 as "updatedAt",
+  jsonb_array_length(p.tracks) as count, u.username as "ownerHandle", u.name as "ownerName",
+  (select coalesce(jsonb_agg(distinct t->>'art') filter (where t->>'art' is not null), '[]')
+     from (select t from jsonb_array_elements(p.tracks) with ordinality x(t, n) where n <= 12) s) as covers`;
+
+async function read<T extends z.ZodType>(request: Request, schema: T): Promise<z.infer<T>> {
+  const result = schema.safeParse(await request.json().catch(() => null));
+  if (!result.success) throw new HTTPException(400, { message: result.error.issues[0]?.message ?? "Invalid request" });
+  return result.data;
+}
+
+export const app = new Hono<Env>().basePath("/api");
+
+app.onError((error, c) => {
+  if (error instanceof HTTPException) return c.json({ message: error.message }, error.status);
+  console.error(error);
+  return c.json({ message: "Something went wrong on our side. Try again in a moment." }, 500);
+});
+app.notFound((c) => c.json({ message: "Not found" }, 404));
+
+app.on(["GET", "POST"], "/auth/*", (c) => auth.handler(c.req.raw));
+
+app.use("*", async (c, next) => {
+  const session = c.req.header("authorization") ? await auth.api.getSession({ headers: c.req.raw.headers }) : null;
+  c.set("me", (session?.user as User | undefined) ?? null);
+  await next();
+});
+
+// Public pages. A signed-in viewer also gets their follow state and blocks applied.
+const viewer = (me: User | null) => me?.id ?? "";
+async function person(me: User | null, handle: string) {
+  const [found] = await query(`select ${PERSON} from "user" u where u.username = $2 and ${VISIBLE}`, [viewer(me), handle.toLowerCase()]);
+  if (!found) throw new HTTPException(404, { message: "That profile isn't available" });
+  return found;
+}
+
+app.get("/people/:handle", async (c) => {
+  const me = c.get("me");
+  const found = await person(me, c.req.param("handle"));
+  const playlists = await query(
+    `select ${LIST} from playlists p join "user" u on u.id = p.user_id
+     where p.user_id = $1 and p.is_public and not p.deleted order by p.updated_at desc limit 100`, [found.id]);
+  const { id: _, ...profile } = found;
+  return c.json({ ...profile, isMe: found.id === me?.id, playlists });
+});
+
+app.get("/playlists/:id", async (c) => {
+  const key = z.uuid().safeParse(c.req.param("id"));
+  const [found] = key.success ? await query(
+    `select ${LIST}, p.tracks from playlists p join "user" u on u.id = p.user_id
+     where p.id = $2 and not p.deleted and (p.user_id = $1 or (p.is_public and ${VISIBLE}))`, [viewer(c.get("me")), key.data]) : [];
+  if (!found) throw new HTTPException(404, { message: "This playlist is private or no longer exists" });
+  return c.json(found);
+});
+
+const signedIn = new Hono<{ Variables: { me: User } }>();
+signedIn.use("*", async (c, next) => {
+  if (!c.get("me")) throw new HTTPException(401, { message: "Sign in to continue" });
+  await next();
+});
+
+signedIn.get("/me", async (c) => {
+  const me = c.get("me");
+  const [profile] = await query(`select ${PERSON} from "user" u where u.id = $1`, [me.id]);
+  return c.json({ ...profile, email: me.email });
+});
+
+signedIn.patch("/me", async (c) => {
+  const body = await read(c.req.raw, z.object({ name: z.string().trim().min(1, "Enter a name").max(50), bio: z.string().trim().max(200, "Keep your bio under 200 characters") }));
+  await query(`update "user" set name = $2, bio = $3, "updatedAt" = now() where id = $1`, [c.get("me").id, body.name, body.bio]);
+  return c.json({ ok: true });
+});
+
+signedIn.post("/me/delete", async (c) => {
+  const { password } = await read(c.req.raw, z.object({ password: z.string() }));
+  const me = c.get("me");
+  const ok = await auth.api.verifyPassword({ body: { password }, headers: c.req.raw.headers }).then((r) => r.status, () => false);
+  if (!ok) throw new HTTPException(403, { message: "That password isn't right" });
+  await query(`delete from "user" where id = $1`, [me.id]);
+  return c.json({ ok: true });
+});
+
+signedIn.get("/people", async (c) => {
+  const q = (c.req.query("q") ?? "").trim().replace(/[\\%_]/g, "\\$&");
+  if (q.length < 2) return c.json([]);
+  return c.json((await query(
+    `select ${PERSON} from "user" u where ${VISIBLE} and u.id <> $1 and (u.username ilike $2 || '%' or u.name ilike '%' || $2 || '%')
+     order by (u.username = lower($2)) desc, followers desc limit 20`, [c.get("me").id, q])).map(({ id: _, ...p }) => p));
+});
+
+for (const [path, join, match] of [["followers", "follower", "followee"], ["following", "followee", "follower"]] as const) {
+  signedIn.get(`/people/:handle/${path}`, async (c) => {
+    const found = await person(c.get("me"), c.req.param("handle")!);
+    return c.json((await query(
+      `select ${PERSON} from follows f join "user" u on u.id = f.${join} where f.${match} = $2 and ${VISIBLE} order by f.created_at desc limit 200`,
+      [c.get("me").id, found.id])).map(({ id: _, ...p }) => p));
+  });
+}
+
+signedIn.on(["PUT", "DELETE"], "/people/:handle/follow", async (c) => {
+  const me = c.get("me");
+  const found = await person(me, c.req.param("handle")!);
+  if (found.id === me.id) throw new HTTPException(400, { message: "You can't follow yourself" });
+  await query(c.req.method === "PUT"
+    ? "insert into follows (follower, followee) values ($1, $2) on conflict do nothing"
+    : "delete from follows where follower = $1 and followee = $2", [me.id, found.id]);
+  return c.json({ ok: true });
+});
+
+signedIn.get("/blocks", async (c) => c.json(await query(
+  `select u.username as handle, u.name from blocks b join "user" u on u.id = b.blocked where b.blocker = $1 order by b.created_at desc`, [c.get("me").id])));
+
+signedIn.on(["PUT", "DELETE"], "/people/:handle/block", async (c) => {
+  const me = c.get("me");
+  const [found] = await query<{ id: string }>(`select id from "user" where username = $1`, [c.req.param("handle")!.toLowerCase()]);
+  if (!found || found.id === me.id) throw new HTTPException(404, { message: "That profile isn't available" });
+  if (c.req.method === "PUT") {
+    await query(`with gone as (delete from follows where (follower = $1 and followee = $2) or (follower = $2 and followee = $1))
+      insert into blocks (blocker, blocked) values ($1, $2) on conflict do nothing`, [me.id, found.id]);
+  } else {
+    await query("delete from blocks where blocker = $1 and blocked = $2", [me.id, found.id]);
+  }
+  return c.json({ ok: true });
+});
+
+signedIn.post("/people/:handle/report", async (c) => {
+  const { reason } = await read(c.req.raw, z.object({ reason: z.string().trim().min(1).max(1000) }));
+  const found = await person(c.get("me"), c.req.param("handle")!);
+  await query("insert into reports (reporter, subject, reason) values ($1, $2, $3)", [c.get("me").id, found.id, reason]);
+  return c.json({ ok: true });
+});
+
+signedIn.get("/feed", async (c) => c.json(await query(
+  `select ${LIST} from follows f join "user" u on u.id = f.followee join playlists p on p.user_id = u.id
+   where f.follower = $1 and p.is_public and not p.deleted and jsonb_array_length(p.tracks) > 0 and ${VISIBLE}
+   order by p.updated_at desc limit 30`, [c.get("me").id])));
+
+/** Takes the device's unsent changes, keeps the newest version of each item, and returns the whole library. */
+signedIn.post("/sync", async (c) => {
+  const me = c.get("me");
+  const body = await read(c.req.raw, sync);
+  // A phone with a fast clock shouldn't be able to win every future conflict.
+  const latest = Date.now() + 60_000;
+  const db = await pool.connect();
+  try {
+    await db.query("begin");
+    for (const p of body.playlists) {
+      await db.query(
+        `insert into playlists (id, user_id, name, description, is_public, tracks, updated_at, deleted) values ($1, $2, $3, $4, $5, $6, $7, $8)
+         on conflict (id) do update set name = excluded.name, description = excluded.description, is_public = excluded.is_public,
+           tracks = excluded.tracks, updated_at = excluded.updated_at, deleted = excluded.deleted
+         where playlists.user_id = $2 and excluded.updated_at >= playlists.updated_at`,
+        [p.id, me.id, p.name, p.description, p.isPublic && !p.deleted, JSON.stringify(p.deleted ? [] : p.tracks), Math.min(p.updatedAt, latest), p.deleted]);
+    }
+    if (body.saved.length) {
+      const rows = [...new Map(body.saved.map((s) => [`${s.kind} ${s.itemId}`, { ...s, at: Math.min(s.at, latest) }])).values()];
+      await db.query(
+        `insert into saved_items (user_id, kind, item_id, data, at, removed)
+         select $1, x.kind, x."itemId", x.data, x.at, x.removed from jsonb_to_recordset($2::jsonb) as x(kind text, "itemId" text, data jsonb, at bigint, removed boolean)
+         on conflict (user_id, kind, item_id) do update set data = excluded.data, at = excluded.at, removed = excluded.removed
+         where excluded.at >= saved_items.at`, [me.id, JSON.stringify(rows)]);
+    }
+    await db.query("commit");
+  } catch (error) {
+    await db.query("rollback");
+    throw error;
+  } finally {
+    db.release();
+  }
+  const [playlists, saved] = await Promise.all([
+    query(`select id, name, description, is_public as "isPublic", updated_at::float8 as "updatedAt", deleted, tracks from playlists where user_id = $1`, [me.id]),
+    query(`select kind, item_id as "itemId", data, at::float8 as at, removed from saved_items where user_id = $1`, [me.id]),
+  ]);
+  return c.json({ playlists, saved });
+});
+
+app.route("/", signedIn as unknown as Hono<Env>);

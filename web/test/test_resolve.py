@@ -1,0 +1,39 @@
+import pathlib
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).parents[1] / "api"))
+from resolve import Refused, is_open, resolve  # noqa: E402
+
+OPEN = {"title": "Song", "uploader": "Ann", "license": "Creative Commons Attribution 4.0", "url": "https://cdn.example/a.mp3"}
+
+
+class ResolveTest(unittest.TestCase):
+    def refuse(self, status, link="https://example.com/a", **change):
+        with self.assertRaises(Refused) as caught:
+            resolve(link, lambda _: {**OPEN, **change})
+        self.assertEqual(caught.exception.status, status)
+
+    def test_open_licences(self):
+        for text in ["cc-by", "CC0", "cc-by-nc-sa", "http://creativecommons.org/licenses/by/4.0/", "Public Domain"]:
+            self.assertTrue(is_open(text), text)
+        for text in [None, "", "all-rights-reserved", "Standard YouTube License", "no-rights-reserved?"]:
+            self.assertFalse(is_open(text), text)
+
+    def test_returns_open_recordings(self):
+        found = resolve("https://example.com/a", lambda _: OPEN)
+        self.assertEqual((found["title"], found["artist"], found["stream"]), ("Song", "Ann", OPEN["url"]))
+
+    def test_refuses_everything_else(self):
+        self.refuse(403, license=None)
+        self.refuse(403, license="All rights reserved")
+        self.refuse(422, url="http://cdn.example/a.mp3")
+        self.refuse(422, url="https://cdn.example/a?ip=1.2.3.4")
+
+    def test_refuses_odd_links(self):
+        for link in ["http://example.com", "file:///etc/passwd", "https://u:p@example.com", "", None, 7]:
+            self.refuse(400, link=link)
+
+
+if __name__ == "__main__":
+    unittest.main()

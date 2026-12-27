@@ -1,0 +1,155 @@
+package app.stratos.ui
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.navigation.NavHostController
+import app.stratos.Graph
+import app.stratos.data.Album
+import app.stratos.data.Track
+import app.stratos.source.SearchResults
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+
+@Serializable object HomeRoute
+@Serializable object SearchRoute
+@Serializable object LibraryRoute
+@Serializable object ProfileRoute
+@Serializable object SettingsRoute
+@Serializable object HistoryRoute
+@Serializable data class AuthRoute(val create: Boolean = true)
+@Serializable data class AlbumRoute(val id: String)
+@Serializable data class ArtistRoute(val id: String)
+@Serializable data class PlaylistRoute(val id: String)
+@Serializable data class SharedRoute(val id: String)
+@Serializable data class PersonRoute(val handle: String)
+@Serializable data class PeopleRoute(val handle: String, val kind: String)
+@Serializable data class ChartRoute(val genre: String = "")
+
+sealed interface Load<out T> {
+    data object Busy : Load<Nothing>
+    data class Ready<T>(val value: T) : Load<T>
+    data class Failed(val message: String) : Load<Nothing>
+}
+val <T> Load<T>.value: T? get() = (this as? Load.Ready<T>)?.value
+
+sealed interface Sheet {
+    /** [playlist] and [index] are set when the track was opened from a playlist the user can edit. */
+    data class TrackMenu(val track: Track, val playlist: String? = null, val index: Int = -1) : Sheet
+    data class AddTo(val tracks: List<Track>) : Sheet
+    data class NewPlaylist(val tracks: List<Track> = emptyList()) : Sheet
+    data class EditPlaylist(val id: String) : Sheet
+    data object AddMusic : Sheet
+    data class Link(val address: String = "") : Sheet
+    data object Sleep : Sheet
+}
+
+enum class Panel { None, Lyrics, Queue }
+
+/** State that outlives any one screen: what's open, what was loaded, and the current search. */
+class Shell(val graph: Graph, val nav: NavHostController, val scope: CoroutineScope, private val pickFiles: () -> Unit) {
+    var sheet by mutableStateOf<Sheet?>(null)
+    var playerOpen by mutableStateOf(false)
+    var panel by mutableStateOf(Panel.None)
+    var query by mutableStateOf("")
+    var results by mutableStateOf<SearchResults?>(null)
+    var searchTab by mutableIntStateOf(0)
+    var libraryTab by mutableIntStateOf(0)
+    var libraryGrid by mutableStateOf(false)
+
+    val player get() = graph.player
+    val library get() = graph.library
+    val cloud get() = graph.cloud
+    val catalog get() = graph.catalog
+
+    fun go(route: Any) { playerOpen = false; nav.navigate(route) { launchSingleTop = true } }
+    fun open(album: Album) = go(AlbumRoute(album.id))
+    fun importFiles() { sheet = null; pickFiles() }
+
+    /** Runs a user action and reports a failure in plain words. */
+    fun act(done: String? = null, block: suspend () -> Unit) = scope.launch {
+        try {
+            block()
+            done?.let(graph::say)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            graph.say(explain(e))
+        }
+    }
+
+    fun save(tracks: List<Track>) = act {
+        val n = graph.downloads.save(tracks)
+        graph.say(
+            when {
+                n == 0 && tracks.any { it.canSave } -> "Already saved"
+                n == 0 -> "The source only allows streaming"
+                n < tracks.count { !it.isLocal } -> "Saving $n of ${tracks.size}. The rest are streaming only or already saved."
+                n == 1 -> "Saving ${tracks.first { it.canSave }.title}"
+                else -> "Saving $n songs"
+            },
+        )
+    }
+
+    private val loads = mutableMapOf<String, Slot>()
+    class Slot { var state by mutableStateOf<Load<Any>>(Load.Busy); var at = 0L; var attempt by mutableIntStateOf(0) }
+    fun slot(key: String) = loads.getOrPut(key) { Slot() }
+    fun reload(key: String) { slot(key).apply { state = Load.Busy; at = 0; attempt++ } }
+}
+
+val LocalShell = staticCompositionLocalOf<Shell> { error("No shell") }
+
+/** Loads once and keeps the result, so going back to a page shows it instantly at the same scroll position. */
+@Suppress("UNCHECKED_CAST")
+@Composable
+fun <T : Any> load(key: String, freshMs: Long = 30 * 60_000L, block: suspend () -> T): Load<T> {
+    val slot = LocalShell.current.slot(key)
+    LaunchedEffect(key, slot.attempt) {
+        if (slot.state is Load.Ready && System.currentTimeMillis() - slot.at < freshMs) return@LaunchedEffect
+        val next = try {
+            Load.Ready(block())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Load.Failed(explain(e))
+        }
+        // A failed refresh shouldn't replace something that's already on screen.
+        if (next is Load.Ready || slot.state !is Load.Ready) slot.state = next
+        slot.at = System.currentTimeMillis()
+    }
+    return slot.state as Load<T>
+}
+
+@Composable
+fun <T> Flow<T>.watch(initial: T): T {
+    val flow = remember { this }
+    val value by flow.collectAsState(initial)
+    return value
+}
+
+fun explain(e: Throwable): String = when (e) {
+    is app.stratos.source.HttpError -> e.message ?: "The server couldn't finish that"
+    is java.net.UnknownHostException, is java.net.ConnectException -> "You're offline, or the server can't be reached"
+    is java.net.SocketTimeoutException -> "That took too long. Try again."
+    else -> e.message?.takeIf { it.length < 160 } ?: "Something went wrong. Try again."
+}
+
+/** For forms that show their own error beside the field instead of a passing message. */
+fun CoroutineScope.launchCatching(onError: (Throwable) -> Unit, block: suspend () -> Unit) = launch {
+    try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        onError(e)
+    }
+}

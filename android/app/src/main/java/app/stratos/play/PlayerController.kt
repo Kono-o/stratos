@@ -1,0 +1,160 @@
+package app.stratos.play
+
+import android.content.ComponentName
+import android.content.Context
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import app.stratos.data.Library
+import app.stratos.data.Prefs
+import app.stratos.data.Track
+import com.google.common.util.concurrent.MoreExecutors
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class PlayerState(
+    val track: Track? = null,
+    val index: Int = 0,
+    val playing: Boolean = false,
+    val buffering: Boolean = false,
+    val shuffle: Boolean = false,
+    val repeat: Int = Player.REPEAT_MODE_OFF,
+    val durationMs: Long = 0,
+    val sleepAt: Long? = null,
+)
+
+/** The app's side of the playback session. The queue here mirrors the player's, item for item. */
+class PlayerController(private val context: Context, private val scope: CoroutineScope, private val library: Library, prefs: Prefs, private val notify: (String) -> Unit) {
+    private var controller: MediaController? = null
+    private var waiting = mutableListOf<(MediaController) -> Unit>()
+
+    private val saved = prefs.queue
+    val queue = MutableStateFlow(saved?.tracks.orEmpty())
+    private val state = MutableStateFlow(PlayerState(track = saved?.tracks?.getOrNull(saved.index), index = saved?.index ?: 0, durationMs = saved?.tracks?.getOrNull(saved.index)?.durationMs ?: 0))
+    val now: StateFlow<PlayerState> = state
+    private val positionState = MutableStateFlow(saved?.positionMs ?: 0L)
+    val position: StateFlow<Long> = positionState
+    private var failures = 0
+
+    fun connect() {
+        if (controller != null) return
+        val future = MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java))).buildAsync()
+        future.addListener({
+            val c = runCatching { future.get() }.getOrNull() ?: return@addListener
+            controller = c
+            c.addListener(listener)
+            read(c)
+            waiting.forEach { it(c) }
+            waiting.clear()
+        }, MoreExecutors.directExecutor())
+        scope.launch(Dispatchers.Main) {
+            while (true) {
+                controller?.let { if (it.mediaItemCount > 0) positionState.value = it.currentPosition.coerceAtLeast(0) }
+                state.value.sleepAt?.let { if (System.currentTimeMillis() >= it) { controller?.pause(); setSleep(null) } }
+                delay(250)
+            }
+        }
+    }
+
+    private fun session(action: (MediaController) -> Unit) {
+        controller?.let(action) ?: waiting.add(action)
+    }
+
+    private val listener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) = read(player)
+        override fun onMediaItemTransition(item: MediaItem?, reason: Int) { positionState.value = 0 }
+        override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying) failures = 0 }
+        override fun onPlayerError(error: PlaybackException) {
+            val c = controller ?: return
+            val title = state.value.track?.title ?: "this track"
+            // Move past one bad track, but stop if several fail in a row: that's usually the connection.
+            if (++failures < 3 && c.hasNextMediaItem()) {
+                notify("Couldn't play $title. Skipping to the next track.")
+                c.seekToNextMediaItem(); c.prepare(); c.play()
+            } else {
+                notify("Couldn't play $title. Check your connection and try again.")
+                failures = 0
+            }
+        }
+    }
+
+    private fun read(p: Player) {
+        val track = queue.value.getOrNull(p.currentMediaItemIndex)?.takeIf { it.id == p.currentMediaItem?.mediaId }
+            ?: queue.value.firstOrNull { it.id == p.currentMediaItem?.mediaId }
+        state.update {
+            it.copy(
+                track = track, index = p.currentMediaItemIndex, playing = p.playWhenReady && p.playbackState != Player.STATE_ENDED && p.playbackState != Player.STATE_IDLE,
+                buffering = p.playbackState == Player.STATE_BUFFERING && p.playWhenReady, shuffle = p.shuffleModeEnabled, repeat = p.repeatMode,
+                durationMs = p.duration.takeIf { d -> d > 0 } ?: track?.durationMs ?: 0,
+            )
+        }
+    }
+
+    fun play(tracks: List<Track>, index: Int = 0, shuffle: Boolean = false) {
+        if (tracks.isEmpty()) return
+        scope.launch(Dispatchers.Main) {
+            library.remember(tracks)
+            queue.value = tracks
+            session { c ->
+                c.shuffleModeEnabled = shuffle
+                c.setMediaItems(tracks.map { it.toMediaItem() }, if (shuffle) tracks.indices.random() else index, 0)
+                c.prepare(); c.play()
+            }
+        }
+    }
+
+    fun playNext(track: Track) = insert(listOf(track), (state.value.index + 1).coerceAtMost(queue.value.size))
+    fun enqueue(tracks: List<Track>) = insert(tracks, queue.value.size)
+    private fun insert(tracks: List<Track>, at: Int) {
+        if (queue.value.isEmpty()) return play(tracks)
+        scope.launch(Dispatchers.Main) {
+            library.remember(tracks)
+            queue.update { it.toMutableList().apply { addAll(at, tracks) } }
+            session { it.addMediaItems(at, tracks.map { t -> t.toMediaItem() }) }
+        }
+    }
+
+    fun move(from: Int, to: Int) {
+        if (from == to || to !in queue.value.indices) return
+        queue.update { it.toMutableList().apply { add(to, removeAt(from)) } }
+        session { it.moveMediaItem(from, to) }
+    }
+    fun remove(index: Int) {
+        queue.update { it.toMutableList().apply { removeAt(index) } }
+        session { it.removeMediaItem(index) }
+    }
+    fun clearUpcoming() = session { c ->
+        val from = c.currentMediaItemIndex + 1
+        queue.update { it.take(from) }
+        c.removeMediaItems(from, c.mediaItemCount)
+    }
+
+    fun toggle() = session { c ->
+        when {
+            c.playbackState == Player.STATE_IDLE -> { c.prepare(); c.play() }
+            c.playbackState == Player.STATE_ENDED -> { c.seekToDefaultPosition(0); c.play() }
+            c.playWhenReady -> c.pause()
+            else -> c.play()
+        }
+    }
+    fun next() = session { it.seekToNextMediaItem() }
+    fun previous() = session { it.seekToPrevious() }
+    fun jump(index: Int) = session { it.seekToDefaultPosition(index); it.prepare(); it.play() }
+    fun seek(ms: Long) = session { it.seekTo(ms); positionState.value = ms }
+    fun toggleShuffle() = session { it.shuffleModeEnabled = !it.shuffleModeEnabled }
+    fun cycleRepeat() = session { c ->
+        c.repeatMode = when (c.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+    }
+    fun setSleep(minutes: Int?) = state.update { it.copy(sleepAt = minutes?.let { m -> System.currentTimeMillis() + m * 60_000L }) }
+}

@@ -1,0 +1,17 @@
+.gradle/
+build/
+local.properties
+keystore.properties
+*.jks
+*.keystore
+.idea/
+.kotlin/
+*.apk
+.vercel/
+.env*
+!.env.example
+node_modules/
+__pycache__/
+.venv/
+supabase/.temp/
+.DS_Store
