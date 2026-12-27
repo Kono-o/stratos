@@ -20,7 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,7 +57,7 @@ fun HomeScreen(padding: PaddingValues) {
     LazyColumn(Modifier.fillMaxSize(), rememberLazyListState(), contentPadding = padding) {
         item("top") {
             Row(Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter - 4.dp, top = 10.dp, bottom = 2.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
-                Icon(painterResource(R.drawable.wordmark), "Stratos", Modifier.height(25.dp), Ink.Text)
+                Icon(painterResource(R.drawable.wordmark), "Stratos", Modifier.height(46.dp), Ink.Text)
                 Spacer(Modifier.weight(1f))
                 IconKey(R.drawable.ic_history, "Listening history") { shell.go(HistoryRoute) }
                 IconKey(R.drawable.ic_settings, "Settings") { shell.go(SettingsRoute) }
@@ -69,9 +68,9 @@ fun HomeScreen(padding: PaddingValues) {
         val crate = history.ifEmpty { chart.value.orEmpty().take(12) }
         if (recent != null) item("recent") {
             SectionTitle(if (history.isEmpty()) "Start here" else "Recently played", first = true)
-            if (crate.isNotEmpty()) Flow(crate, now.track?.id) { i -> if (crate[i].id == now.track?.id) shell.player.toggle() else shell.player.play(crate, i) }
+            if (crate.isNotEmpty()) Spindle(crate, now.track?.id, now.playing) { i -> if (crate[i].id == now.track?.id) shell.player.toggle() else shell.player.play(crate, i) }
             else if (chart is Load.Failed) Notice("Nothing to show yet", chart.message, action = "Try again") { listOf(chartKey, "albums", "open").forEach(shell::reload) }
-            else Box(Modifier.fillMaxWidth().height(306.dp), Alignment.Center) { JewelCase(null, Modifier.width(224.dp)) }
+            else Box(Modifier.fillMaxWidth().height(336.dp), Alignment.TopCenter) { Disc(null, Modifier.width(236.dp)) }
         }
 
         item("shortcuts") {
@@ -89,21 +88,18 @@ fun HomeScreen(padding: PaddingValues) {
         item("playlists") {
             SectionTitle("Your playlists", action = "See all".takeIf { playlists.size > 2 }) { shell.libraryTab = 0; shell.go(LibraryRoute) }
             Shelf(playlists, { it.id }, trailing = {
-                Column(Modifier.width(156.dp).aspectRatio(1.02f).well(16.dp).clip(RoundedCornerShape(16.dp)).clickable { shell.sheet = Sheet.NewPlaylist() }, Arrangement.Center, Alignment.CenterHorizontally) {
-                    Glyph(R.drawable.ic_add, tint = Ink.Soft, size = 28.dp)
-                    Text("New playlist", Modifier.padding(top = 6.dp), Ink.Soft, style = Type.Tab)
-                }
+                NewPlaylist(Modifier.width(156.dp))
             }) { p -> MiniDisc(p.id, p.name, count(p.count, "song"), p.covers, Modifier.width(156.dp).presses { shell.go(PlaylistRoute(p.id)) }) }
         }
 
         if (artists.isNotEmpty()) item("artists") {
             SectionTitle("Favourite artists", action = "See all".takeIf { artists.size > 7 }) { shell.libraryTab = 3; shell.go(LibraryRoute) }
-            Web(artists, Modifier.padding(horizontal = Gutter).fillMaxWidth().height(listOf(120, 190, 250, 290, 310, 330, 350)[artists.size.coerceAtMost(7) - 1].dp)) { shell.go(ArtistRoute(it.id)) }
+            Reels(artists, now.playing) { shell.go(ArtistRoute(it.id)) }
         }
 
         if (albums.isNotEmpty()) item("saved albums") {
             SectionTitle("Your albums", action = "See all".takeIf { albums.size > 5 }) { shell.libraryTab = 2; shell.go(LibraryRoute) }
-            Rack(albums.take(5)) { a -> Spine(a.title, a.artist, a.art) { shell.open(a) } }
+            Stack(albums.take(5)) { a -> Slab(a.title, a.artist, a.art) { shell.open(a) } }
         }
 
         feed?.value?.takeIf { it.isNotEmpty() }?.let { lists ->
@@ -127,7 +123,16 @@ fun HomeScreen(padding: PaddingValues) {
 }
 
 @Composable
-private fun RowScope.Shortcut(label: String, icon: Int, onClick: () -> Unit) = Key(label, Modifier.weight(1f).height(72.dp), radius = 20.dp, onClick = onClick) {
+fun NewPlaylist(modifier: Modifier = Modifier) {
+    val shell = LocalShell.current
+    Column(modifier.aspectRatio(.94f).well().clip(RoundedCornerShape(Corner.Key)).clickable { shell.sheet = Sheet.NewPlaylist() }, Arrangement.Center, Alignment.CenterHorizontally) {
+        Glyph(R.drawable.ic_add, tint = Ink.Soft, size = 28.dp)
+        Text("New playlist", Modifier.padding(top = 6.dp), Ink.Soft, style = Type.Tab)
+    }
+}
+
+@Composable
+private fun RowScope.Shortcut(label: String, icon: Int, onClick: () -> Unit) = Key(label, Modifier.weight(1f).height(72.dp), onClick = onClick) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Glyph(icon, tint = Ink.Text, size = 23.dp)
         Text(label, Modifier.padding(top = 6.dp), Ink.Soft, style = Type.Nav, maxLines = 1)

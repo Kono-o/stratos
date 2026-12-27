@@ -19,9 +19,9 @@ data class Settings(
     val archive: Boolean = true,
     val server: Server? = null,
     val searches: List<String> = emptyList(),
-    /** "dark", "black", "light" or "auto". */
+    /** "dark", "light" or "auto". */
     val mode: String = "dark",
-    val colour: String = "ember",
+    val colour: String = "crimson",
     /** Surfaces catch the light as the phone moves. */
     val tilt: Boolean = true,
     val haptics: Boolean = true,

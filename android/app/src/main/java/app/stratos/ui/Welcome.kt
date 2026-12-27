@@ -96,7 +96,7 @@ fun Welcome() {
             when (at) {
                 0 -> Start { step = 1 }
                 1 -> Step("Pick your colours", "You can change these any time in Settings.", "Next", { step = 2 }) {
-                    Glass(Modifier.padding(horizontal = Gutter).fillMaxWidth().height(150.dp), 28.dp) { Chrome(rememberMeter(true), Modifier.fillMaxSize()) { 1.8f } }
+                    Glass(Modifier.padding(horizontal = Gutter).fillMaxWidth().height(150.dp)) { Chrome(rememberMeter(true), Modifier.fillMaxSize()) { 1.8f } }
                     ModePicker(Modifier.padding(top = 18.dp, bottom = 20.dp))
                     Colours()
                 }
@@ -114,9 +114,9 @@ fun Welcome() {
         if (step > 0) Row(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = Gutter, vertical = 14.dp).fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
             for (i in 1 until STEPS) {
                 val lit by animateFloatAsState(if (i <= step) 1f else 0f, tween(300), label = "step")
-                Canvas(Modifier.weight(1f).height(5.dp)) {
-                    drawRoundRect(Ink.Faint.copy(alpha = .28f), cornerRadius = CornerRadius(2.dp.toPx()))
-                    drawRoundRect(Ink.Needle, size = Size(size.width * lit, size.height), cornerRadius = CornerRadius(2.dp.toPx()))
+                Canvas(Modifier.weight(1f).height(3.dp)) {
+                    drawRoundRect(Ink.Faint.copy(alpha = .28f), cornerRadius = CornerRadius.Zero)
+                    drawRoundRect(Ink.Needle, size = Size(size.width * lit, size.height), cornerRadius = CornerRadius.Zero)
                 }
             }
         }
@@ -150,8 +150,8 @@ private fun Start(onDone: () -> Unit) {
         }) { 1.9f - 1.5f * turn.value + 3.4f * burst.value }
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.weight(1f))
-            Icon(painterResource(R.drawable.wordmark), "Stratos", Modifier.height(if (short) 38.dp else 48.dp), Ink.Text)
-            Text("Stream, save and collect music in a player that's fun to hold.", Modifier.padding(top = 16.dp).widthIn(max = 300.dp), Ink.Soft, style = Type.Body, textAlign = TextAlign.Center)
+            Icon(painterResource(R.drawable.wordmark), "Stratos", Modifier.height(if (short) 80.dp else 100.dp), Ink.Text)
+            Text("Stream, save and collect music in a player that's fun to hold.", Modifier.padding(top = 4.dp).widthIn(max = 300.dp), Ink.Soft, style = Type.Body, textAlign = TextAlign.Center)
             Box(
                 Modifier.padding(top = if (short) 18.dp else 30.dp).size(if (short) 150.dp else 184.dp).semantics(true) {
                     contentDescription = "Turn to start"; role = Role.Button; onClick("Start") { go(); true }
@@ -183,8 +183,8 @@ private fun Start(onDone: () -> Unit) {
                 },
                 Alignment.Center,
             ) {
-                Canvas(Modifier.fillMaxSize()) { wheel(turn.value, turn.value * 270f, 0f, 0f, .46f, false, turn.value * .8f, true, true) }
-                Glyph(R.drawable.ic_play_arrow, tint = if (Ink.skin.light) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color(0xFF0C0C10), size = 40.dp)
+                Canvas(Modifier.fillMaxSize()) { wheel(turn.value, turn.value * 270f, 0f, 0f, .46f, false, turn.value * .8f, turn.value, true, true) }
+                Glyph(R.drawable.ic_play_arrow, tint = coreInk(turn.value), size = 40.dp)
             }
             Text("Turn the wheel to start", Modifier.padding(top = 14.dp, bottom = if (short) 18.dp else 34.dp).graphicsLayer { alpha = 1 - turn.value }, Ink.Text, style = Type.Tab)
         }
@@ -202,7 +202,7 @@ private fun Step(title: String, body: String, next: String, onNext: () -> Unit, 
         }
         Column(Modifier.padding(horizontal = Gutter).padding(top = 10.dp, bottom = 14.dp)) {
             Action(next, Modifier.fillMaxWidth(), onClick = onNext)
-            if (skip != null) Text(skip, Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(role = Role.Button, onClick = onNext).padding(14.dp), Ink.Soft, style = Type.Tab, textAlign = TextAlign.Center)
+            if (skip != null) Text(skip, Modifier.fillMaxWidth().clip(RoundedCornerShape(Corner.Key)).clickable(role = Role.Button, onClick = onNext).padding(14.dp), Ink.Soft, style = Type.Tab, textAlign = TextAlign.Center)
         }
     }
 
@@ -218,7 +218,7 @@ private fun Genres(onNext: () -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     row.forEach { g ->
                         val on = g in chosen
-                        Key(genreName(g), Modifier.weight(1f).aspectRatio(.9f), radius = 24.dp, lamp = on, role = Role.Checkbox, onClick = { prefs.update { s -> s.copy(tastes = if (g in s.tastes) s.tastes - g else s.tastes + g) } }) {
+                        Key(genreName(g), Modifier.weight(1f).aspectRatio(.9f), lamp = on, role = Role.Checkbox, onClick = { prefs.update { s -> s.copy(tastes = if (g in s.tastes) s.tastes - g else s.tastes + g) } }) {
                             PadFace(genreName(g), covers[g], on)
                         }
                     }

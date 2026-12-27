@@ -63,7 +63,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -80,7 +79,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -103,7 +102,6 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import app.stratos.R
@@ -126,13 +124,13 @@ import kotlinx.coroutines.launch
 fun Dock(current: Int, tabs: List<Pair<String, Int>>, modifier: Modifier = Modifier, onSelect: (Int) -> Unit) {
     val shell = LocalShell.current
     val track = shell.player.now.watch(shell.player.now.value).track
-    Column(modifier.padding(horizontal = 10.dp).widthIn(max = 560.dp).fillMaxWidth().panel(28.dp).pointerInput(Unit) { detectTapGestures { } }.padding(7.dp)) {
-        AnimatedVisibility(track != null, enter = expandVertically(spring(.8f, 300f)) + fadeIn(), exit = shrinkVertically() + fadeOut()) { NowRow(Modifier.padding(bottom = 7.dp)) }
+    Column(modifier.padding(horizontal = 10.dp).widthIn(max = 560.dp).fillMaxWidth().panel(Corner.Sheet).pointerInput(Unit) { detectTapGestures { } }.padding(6.dp)) {
+        AnimatedVisibility(track != null, enter = expandVertically(spring(.8f, 300f)) + fadeIn(), exit = shrinkVertically() + fadeOut()) { NowRow(Modifier.padding(bottom = 6.dp)) }
         TabRow(current, tabs, onSelect)
     }
 }
 
-/** Swipe sideways to change song, up to open the player. The player follows your finger. */
+/** Lights up while music plays. Swipe sideways to change song, up to open the player, which follows your finger. */
 @Composable
 private fun NowRow(modifier: Modifier = Modifier) {
     val shell = LocalShell.current
@@ -144,8 +142,17 @@ private fun NowRow(modifier: Modifier = Modifier) {
     val track = shown ?: return
     val slide = remember { Animatable(0f) }
     val view = LocalView.current
-    Glass(
-        modifier.fillMaxWidth().height(60.dp).pointerInput(Unit) {
+    val position = shell.player.position.watch(0L)
+    val done = if (now.durationMs > 0) (position / now.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val live by animateFloatAsState(if (now.playing) 1f else 0f, tween(260), label = "live")
+    val ink = lerp(Ink.Text, Ink.OnNeedle, live)
+    Box(
+        modifier.fillMaxWidth().height(66.dp).clip(RoundedCornerShape(Corner.Key)).drawBehind {
+            drawRect(lerp(Ink.Well, lerp(Ink.Needle, Color.Black, .1f), live))
+            if (live < 1f) edge(Corner.Key.toPx(), Ink.Line.copy(alpha = 1 - live))
+            // The bottom edge measures the song.
+            ruler(72, 6, size.height - 8.dp.toPx(), 8.dp.toPx(), ink.copy(alpha = .28f), lerp(Ink.Needle, Ink.OnNeedle, live), 8.dp.toPx()) { i -> if (i <= done * 72) 1f else 0f }
+        }.pointerInput(Unit) {
             var side = 0f; var up = 0f; var axis = 0
             val speed = VelocityTracker()
             detectDragGestures(
@@ -172,18 +179,19 @@ private fun NowRow(modifier: Modifier = Modifier) {
                 if (axis == 2) shell.pull(-by.y)
             }
         }.clickable(onClickLabel = "Open player") { shell.panel = Panel.None; shell.playerOpen = true },
-        21.dp, Alignment.CenterStart,
+        Alignment.CenterStart,
     ) {
-        Row(Modifier.fillMaxSize().padding(start = 7.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxSize().padding(start = 7.dp, end = 2.dp, bottom = 9.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).clipToBounds().graphicsLayer { translationX = slide.value; alpha = 1f - (abs(slide.value) / size.width).coerceIn(0f, 1f) }, verticalAlignment = Alignment.CenterVertically) {
-                Art(track.art, Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)))
+                Art(track.art, Modifier.size(44.dp).clip(RoundedCornerShape(Corner.Art)))
                 Column(Modifier.weight(1f).padding(start = 12.dp, end = 10.dp)) {
-                    Text(track.title, Modifier.basicMarquee(iterations = Int.MAX_VALUE), Ink.Glow, style = Type.Lit, maxLines = 1)
-                    Text(track.artist, color = Ink.GlowSoft, style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(track.title, Modifier.basicMarquee(iterations = Int.MAX_VALUE), ink, style = Type.Lit, maxLines = 1)
+                    Text(track.artist, color = ink.copy(alpha = .8f), style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            MeterBars(now.playing, Modifier.size(44.dp, 26.dp), 8, 6)
-            IconButton(R.drawable.ic_skip_next, "Next", Modifier.size(50.dp), Ink.Glow, 25.dp) { shell.player.next() }
+            Squiggle(now.playing, ink, Modifier.size(38.dp, 28.dp))
+            Text(digits(position), Modifier.padding(start = 10.dp), ink, style = Type.Lit)
+            IconButton(R.drawable.ic_skip_next, "Next", Modifier.size(46.dp, 50.dp), ink, 25.dp) { shell.player.next() }
         }
     }
 }
@@ -201,7 +209,7 @@ private fun TabRow(current: Int, tabs: List<Pair<String, Int>>, onSelect: (Int) 
         Canvas(Modifier.fillMaxSize()) {
             val from = minOf(a, b).toPx(); val to = maxOf(a, b).toPx() + each.toPx()
             val squash = ((to - from) / each.toPx() - 1).coerceIn(0f, 2f) * 5.dp.toPx()
-            keycap(0f, 20.dp.toPx(), on = 1f, area = Rect(from + 1.dp.toPx(), 3.dp.toPx() + squash, to - 1.dp.toPx(), size.height - 3.dp.toPx() - squash))
+            keycap(0f, Corner.Key.toPx(), on = 1f, area = Rect(from + 1.dp.toPx(), 2.dp.toPx() + squash, to - 1.dp.toPx(), size.height - 2.dp.toPx() - squash))
         }
         tabs.forEachIndexed { i, (label, icon) ->
             val on = i == current
@@ -215,7 +223,7 @@ private fun TabRow(current: Int, tabs: List<Pair<String, Int>>, onSelect: (Int) 
                 Arrangement.Center, Alignment.CenterHorizontally,
             ) {
                 Glyph(icon, tint = tint, size = 23.dp)
-                Text(label, Modifier.padding(top = 4.dp), if (on) Ink.Text else Ink.Soft, style = Type.Nav, maxLines = 1)
+                Text(label, Modifier.padding(top = 3.dp), if (on) Ink.Text else Ink.Soft, style = Type.Nav, maxLines = 1)
             }
         }
         Wheel(Modifier.align(Alignment.Center).requiredSize(wheel), compact = true)
@@ -245,7 +253,8 @@ fun Wheel(modifier: Modifier = Modifier, compact: Boolean = false) {
     val angle by animateFloatAsState(at / TURN_MS * 360f, if (held != null) tween(0) else tween(260, easing = LinearEasing), label = "turn")
     val grip by animateFloatAsState(if (held != null) 1f else 0f, spring(.6f, 400f), label = "grip")
     val done = if (now.durationMs > 0) (at / now.durationMs).coerceIn(0f, 1f) else 0f
-    val core = if (compact) .6f else .46f
+    val core = if (compact) .62f else .46f
+    val live by animateFloatAsState(if (now.playing) 1f else 0f, tween(260), label = "live")
 
     Box(
         modifier.semantics(true) {
@@ -295,47 +304,59 @@ fun Wheel(modifier: Modifier = Modifier, compact: Boolean = false) {
         val meter = if (compact) null else rememberMeter(now.playing)
         Canvas(Modifier.fillMaxSize()) {
             val glow = meter?.let { it.frame; it.level } ?: 0f
-            wheel(done, angle, grip, push, core, compact, glow, now.playing || held != null, now.durationMs > 0)
+            wheel(done, angle, grip, push, core, compact, glow, live, now.playing || held != null, now.durationMs > 0)
         }
         AnimatedContent(now.playing, transitionSpec = { (fadeIn(tween(120)) + scaleIn(spring(.5f, 500f), .5f)) togetherWith (fadeOut(tween(80)) + scaleOut(tween(80), .5f)) }, label = "glyph") { on ->
-            Glyph(if (on) R.drawable.ic_pause else R.drawable.ic_play_arrow, Modifier.graphicsLayer { val s = 1 - push * .1f; scaleX = s; scaleY = s }, (if (Ink.skin.light) Color.White else Color(0xFF0C0C10)).copy(alpha = if (now.buffering) .4f else 1f), if (compact) 27.dp else 42.dp)
+            Glyph(if (on) R.drawable.ic_pause else R.drawable.ic_play_arrow, Modifier.graphicsLayer { val s = 1 - push * .1f; scaleX = s; scaleY = s }, coreInk(live).copy(alpha = if (now.buffering) .4f else 1f), if (compact) 27.dp else 42.dp)
         }
     }
 }
 
-/** A satin wheel, lit by the room, in a ring that fills as the song goes on. */
-fun DrawScope.wheel(done: Float, angle: Float, grip: Float, push: Float, core: Float, compact: Boolean, glow: Float, awake: Boolean, ringed: Boolean) {
+/** Silver at rest, lit while playing, and the glyph stays readable on both. */
+fun coreInk(live: Float) = lerp(if (Ink.skin.light) Color.White else Color(0xFF060707), Ink.OnNeedle, live)
+
+/** A machined wheel in a dial of marks that light up as the song goes on. */
+fun DrawScope.wheel(done: Float, angle: Float, grip: Float, push: Float, core: Float, compact: Boolean, glow: Float, live: Float, awake: Boolean, ringed: Boolean) {
     val r = size.minDimension / 2; val hair = 1.dp.toPx(); val light = Ink.skin.light
-    val thick = (if (compact) 3.dp else 5.dp).toPx()
-    val ring = r - thick / 2 - (if (compact) 0f else 2.dp.toPx())
-    drawArc(Ink.Faint.copy(alpha = .22f), 0f, 360f, false, center - Offset(ring, ring), Size(ring * 2, ring * 2), style = Stroke(thick))
-    if (ringed) {
-        if (!compact) drawArc(Ink.Needle.copy(alpha = .16f + .2f * glow), -90f, 360f * done, false, center - Offset(ring, ring), Size(ring * 2, ring * 2), style = Stroke(thick * 3f, cap = StrokeCap.Round))
-        drawArc(Ink.Needle, -90f, 360f * done, false, center - Offset(ring, ring), Size(ring * 2, ring * 2), style = Stroke(thick, cap = StrokeCap.Round))
+    val marks = if (compact) 48 else 100
+    val long = (if (compact) 4.5.dp else 9.dp).toPx()
+    for (i in 0 until marks) {
+        val on = ringed && i < done * marks
+        val head = ringed && i == (done * marks).toInt()
+        rotate(i * 360f / marks) {
+            val high = if (head || !compact && i % 5 == 0) long else long * .62f
+            drawLine(if (on || head) Ink.Needle else Ink.Faint.copy(alpha = if (light) .5f else .45f), Offset(center.x, center.y - r + (long - high)), Offset(center.x, center.y - r + long), if (compact) 1.4.dp.toPx() else if (on) 2.dp.toPx() else 1.4.dp.toPx())
+        }
     }
-    val body = ring - thick / 2 - (if (compact) 2.5.dp else 9.dp).toPx()
-    if (!Ink.skin.black) for (i in 5 downTo 1) drawCircle(Color.Black.copy(alpha = if (light) .035f else .07f), body + i * hair * 1.6f, center + Offset(0f, i * hair * 1.5f))
-    val top = if (light) Color.White else lerp(Ink.skin.keyTop, Color.White, .1f)
-    val low = if (light) Color(0xFFD5D8E0) else Ink.skin.keyBottom
-    drawCircle(Brush.verticalGradient(listOf(top, low), center.y - body, center.y + body), body)
-    // Two broad reflections, with a breath of the skin's colours, that swing round as the phone tilts.
+    val body = r - long - (if (compact) 2.5.dp else 6.dp).toPx()
+    if (light) for (i in 5 downTo 1) drawCircle(Color.Black.copy(alpha = .035f), body + i * hair * 1.4f, center + Offset(0f, i * hair))
+    drawCircle(Brush.verticalGradient(if (light) listOf(Color(0xFFFAFCFC), Color(0xFFC9D2D2)) else listOf(Color(0xFF23282A), Color(0xFF0C0E0F)), center.y - body, center.y + body), body)
+    // Turned metal: fine rings, and two broad soft reflections that swing round as the phone tilts.
+    val inner = body * core
+    if (!compact) for (i in 1..9) drawCircle((if (light) Color.Black else Color.White).copy(alpha = if (light) .05f else .045f), inner + (body - inner) * i / 10f, style = Stroke(hair))
     rotate(-28f - Tilt.x * 90f + Tilt.y * 40f) {
-        val a = if (light) .75f else .27f; val s = Ink.skin.spectrum
-        drawCircle(Brush.sweepGradient(0f to Color.Transparent, .1f to s[3].copy(alpha = a * .35f), .16f to Color.White.copy(alpha = a), .23f to s[1].copy(alpha = a * .4f), .34f to Color.Transparent, .56f to Color.Transparent, .63f to s[2].copy(alpha = a * .3f), .69f to Color.White.copy(alpha = a * .75f), .76f to s[1].copy(alpha = a * .35f), .88f to Color.Transparent, 1f to Color.Transparent, center = center), body)
+        val a = if (light) .8f else .2f
+        drawCircle(Brush.sweepGradient(0f to Color.Transparent, .16f to Color.White.copy(alpha = a), .34f to Color.Transparent, .56f to Color.Transparent, .69f to Color.White.copy(alpha = a * .7f), .86f to Color.Transparent, 1f to Color.Transparent, center = center), body)
     }
-    drawCircle(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (light) 1f else .26f), Color.White.copy(alpha = .03f)), center.y - body, center.y + body), body - hair / 2, style = Stroke(hair))
-    // The dimple your finger sits in
+    drawCircle(if (light) Ink.Line else Color(0xFF343B3D), body - hair / 2, style = Stroke(hair))
+    // Grip marks round the edge turn with it
+    val grips = if (compact) 28 else 72
     rotate(angle) {
-        val spot = center + Offset(0f, -body * (core + 1f) / 2f); val d = body * (if (compact) .105f else .12f) * (1 + grip * .18f)
-        drawCircle(Brush.verticalGradient(listOf(Color.Black.copy(alpha = if (light) .22f else .55f), Color.Black.copy(alpha = if (light) .05f else .2f)), spot.y - d, spot.y + d), d, spot)
-        if (awake) lamp(spot, 1f, d * (.4f + grip * .2f))
+        for (i in 0 until grips) rotate(i * 360f / grips) {
+            drawLine((if (light) Color.Black else Color.White).copy(alpha = if (light) .3f else .26f), Offset(center.x, center.y - body + hair * 1.5f), Offset(center.x, center.y - body + (if (compact) 3.dp else 5.5.dp).toPx()), hair)
+        }
+        val spot = center + Offset(0f, -body * (core + 1f) / 2f); val d = body * (if (compact) .1f else .105f) * (1 + grip * .2f)
+        drawCircle(Brush.verticalGradient(listOf(Color.Black.copy(alpha = if (light) .25f else .8f), Color.Black.copy(alpha = if (light) .08f else .35f)), spot.y - d, spot.y + d), d, spot)
+        if (awake) lamp(spot, 1f, d * (.45f + grip * .2f))
     }
     // The play key
-    val key = body * core * (1 - push * .05f)
-    if (glow > .02f) drawCircle(Brush.radialGradient(listOf(Ink.Needle.copy(alpha = .5f * glow), Color.Transparent), center, key * (1.35f + glow * .25f)), key * (1.35f + glow * .25f))
-    for (i in 4 downTo 1) drawCircle(Color.Black.copy(alpha = if (light) .05f else .09f), key + i * hair * (1 - push * .6f), center + Offset(0f, i * hair * (1 - push * .6f)))
-    drawCircle(Brush.verticalGradient(if (light) listOf(Color(0xFF3A3C44), Color(0xFF14151A)) else listOf(Color.White, Color(0xFFCFD2DC)), center.y - key, center.y + key), key)
-    drawCircle(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (light) .3f else .9f), Color.Transparent), center.y - key, center.y + key * .4f), key - hair / 2, style = Stroke(hair))
+    val key = inner * (1 - push * .05f)
+    if (glow > .02f) drawCircle(Brush.radialGradient(listOf(Ink.Needle.copy(alpha = .55f * glow), Color.Transparent), center, key * (1.4f + glow * .3f)), key * (1.4f + glow * .3f))
+    drawCircle(Color.Black.copy(alpha = if (light) .25f else .75f), key + 2.dp.toPx())
+    val rest = if (light) listOf(Color(0xFF2B3032), Color(0xFF0B0D0E)) else listOf(Color(0xFFF1F6F6), Color(0xFFAEBBBC))
+    val hot = listOf(lerp(Ink.Needle, Color.White, .12f), lerp(Ink.Needle, Color.Black, .16f))
+    drawCircle(Brush.verticalGradient(listOf(lerp(rest[0], hot[0], live), lerp(rest[1], hot[1], live)), center.y - key, center.y + key), key)
+    drawCircle(Brush.verticalGradient(listOf(Color.White.copy(alpha = .5f), Color.Transparent), center.y - key, center.y + key * .2f), key - hair / 2, style = Stroke(hair))
 }
 
 @Composable
@@ -350,17 +371,13 @@ fun DeckScreen() {
         val speed = VelocityTracker()
         detectVerticalDragGestures(onDragStart = { speed.resetTracking() }, onDragEnd = { shell.settle(-speed.calculateVelocity().y) }, onDragCancel = { shell.settle(0f) }) { change, y -> speed.addPosition(change.uptimeMillis, change.position); shell.pull(-y) }
     }
-    val wall by animateColorAsState(rememberWall(track.art), tween(700), label = "wall")
 
     BoxWithConstraints(
         Modifier.fillMaxSize().graphicsLayer {
             translationY = (1 - shell.deck.value) * size.height
             val r = (1 - shell.deck.value).coerceIn(0f, 1f)
-            if (r > 0) { shape = RoundedCornerShape(topStart = 34.dp * minOf(1f, r * 6), topEnd = 34.dp * minOf(1f, r * 6)); clip = true }
-        }.body().drawBehind {
-            // The cover lights the room, except in black mode, where the room stays dark.
-            if (!Ink.skin.black) drawRect(Brush.radialGradient(listOf(wall.copy(alpha = if (Ink.skin.light) .5f else .42f), Color.Transparent), Offset(size.width / 2, size.height * .28f), size.height * .62f))
-        }.pointerInput(Unit) { detectTapGestures { } },
+            if (r > 0) { shape = RoundedCornerShape(topStart = Corner.Sheet * minOf(1f, r * 6), topEnd = Corner.Sheet * minOf(1f, r * 6)); clip = true }
+        }.body().pointerInput(Unit) { detectTapGestures { } },
     ) {
         val short = maxHeight < 720.dp
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 16.dp)) {
@@ -372,7 +389,7 @@ fun DeckScreen() {
                 IconKey(R.drawable.ic_more_vert, "More options", size = 44.dp) { shell.sheet = Sheet.TrackMenu(track) }
             }
 
-            Glass(Modifier.fillMaxWidth().weight(1f), 30.dp) {
+            Glass(Modifier.fillMaxWidth().weight(1f)) {
                 AnimatedContent(shell.panel, Modifier.fillMaxSize(), transitionSpec = { (fadeIn(tween(220)) + scaleIn(tween(260), .97f)) togetherWith fadeOut(tween(120)) }, label = "glass") { panel ->
                     when (panel) { Panel.Lyrics -> Lyrics(); Panel.Queue -> Queue(); Panel.Eq -> EqPanel(Modifier.fillMaxSize().padding(14.dp)); else -> Screen() }
                 }
@@ -407,7 +424,7 @@ fun DeckScreen() {
             }
 
             fun flip(p: Panel) { shell.panel = if (shell.panel == p) Panel.None else p }
-            Row(Modifier.padding(top = if (short) 8.dp else 14.dp, bottom = 10.dp).fillMaxWidth().panel(22.dp).padding(5.dp)) {
+            Row(Modifier.padding(top = if (short) 8.dp else 14.dp, bottom = 10.dp).fillMaxWidth().panel().padding(4.dp)) {
                 DeckTab(R.drawable.ic_lyrics, "Lyrics", shell.panel == Panel.Lyrics) { flip(Panel.Lyrics) }
                 DeckTab(R.drawable.ic_queue_music, "Queue", shell.panel == Panel.Queue) { flip(Panel.Queue) }
                 DeckTab(R.drawable.ic_tune, "Sound", shell.panel == Panel.Eq) { flip(Panel.Eq) }
@@ -427,7 +444,7 @@ private fun RowScope.DeckTab(icon: Int, label: String, on: Boolean, onClick: () 
     val lit by animateFloatAsState(if (on) 1f else 0f, spring(.7f, 400f), label = "lit")
     Click(held)
     Column(
-        Modifier.weight(1f).height(54.dp).drawBehind { if (lit > .01f) keycap(0f, 17.dp.toPx(), on = lit, area = Rect(center - Offset(size.width / 2, size.height / 2) * (.8f + .2f * lit), Size(size.width, size.height) * (.8f + .2f * lit))) }
+        Modifier.weight(1f).height(54.dp).drawBehind { if (lit > .01f) keycap(0f, Corner.Key.toPx(), on = lit, area = Rect(center - Offset(size.width / 2, size.height / 2) * (.8f + .2f * lit), Size(size.width, size.height) * (.8f + .2f * lit))) }
             .selectable(on, touch, null, role = Role.Button, onClick = onClick).graphicsLayer { val s = 1 - press * .1f; scaleX = s; scaleY = s },
         Arrangement.Center, Alignment.CenterHorizontally,
     ) {
@@ -452,13 +469,13 @@ fun LikeKey(track: Track, size: Dp) {
             val p = pop.value
             if (p < 1f) for (i in 0 until 14) {
                 val a = (i / 14f * 2 * PI + (i % 2) * .2).toFloat(); val far = (if (i % 2 == 0) 46.dp else 34.dp).toPx() * p; val s = (if (i % 3 == 0) 8.dp else 5.dp).toPx() * (1 - p)
-                drawRoundRect(heat(.35f + .65f * (i % 5) / 4f), center + Offset(cos(a) * far - s / 2, sin(a) * far - s / 2), Size(s, s), CornerRadius(s * .3f))
+                drawRect(heat(.35f + .65f * (i % 5) / 4f), center + Offset(cos(a) * far - s / 2, sin(a) * far - s / 2), Size(s, s))
             }
         }
     }
 }
 
-enum class Visual(val label: String) { Dots("Dots"), Cover("Cover"), Chrome("Chrome"), Beams("Beams"), Disc("Disc"), Steps("Steps") }
+enum class Visual(val label: String) { Record("Record"), Dots("Dots"), Cover("Cover"), Chrome("Chrome"), Beams("Beams"), Steps("Steps") }
 val visuals = Visual.entries.filter { it != Visual.Chrome || canShade }
 
 /** The picture on the glass. Tap or swipe to change what it shows. */
@@ -507,15 +524,15 @@ private fun Screen() {
                     }
                     Visual.Chrome -> Chrome(meter, Modifier.fillMaxSize()) { 1.45f }
                     Visual.Beams -> { val beams = remember { Beams() }; Canvas(Modifier.fillMaxSize()) { meter.frame; beams.draw(this, meter) } }
-                    Visual.Disc -> Disc(track.art, Modifier.size(minOf(maxWidth, maxHeight) - 36.dp)) { meter.frame; meter.time * 70f }
+                    Visual.Record -> Turntable(track.art, meter, tape, at, now.playing, Modifier.fillMaxSize())
                     Visual.Steps -> { val steps = remember { Steps() }; Canvas(Modifier.fillMaxSize()) { meter.frame; steps.step(meter); phase(steps, tape, at) } }
                 }
             }
         }
         AnimatedVisibility(named, Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp), enter = fadeIn(tween(120)) + scaleIn(spring(.5f, 500f), .8f), exit = fadeOut(tween(400))) {
-            Row(Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xCC101115)).padding(horizontal = 14.dp, vertical = 9.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+            Row(Modifier.clip(RoundedCornerShape(Corner.Key)).background(Color(0xE6060707)).padding(horizontal = 14.dp, vertical = 9.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
                 Text(chosen.label, Modifier.padding(end = 6.dp), Color.White, style = Type.Tab)
-                visuals.forEach { v -> Canvas(Modifier.size(6.dp)) { drawRoundRect(if (v == chosen) Ink.Needle else Color.White.copy(alpha = .3f), cornerRadius = CornerRadius(2.dp.toPx())) } }
+                visuals.forEach { v -> Canvas(Modifier.size(6.dp)) { drawRect(if (v == chosen) Ink.Needle else Color.White.copy(alpha = .3f)) } }
             }
         }
     }
@@ -536,7 +553,7 @@ private fun Tape(modifier: Modifier = Modifier) {
     val grip by animateFloatAsState(if (held != null) 1f else 0f, spring(.5f, 500f), label = "grip")
     Column(modifier.fillMaxWidth()) {
         Canvas(
-            Modifier.fillMaxWidth().height(40.dp).semantics {
+            Modifier.fillMaxWidth().height(54.dp).semantics {
                 contentDescription = "Seek"
                 stateDescription = "${clock(position)} of ${clock(duration)}"
                 progressBarRangeInfo = ProgressBarRangeInfo(at, 0f..1f)
@@ -548,22 +565,29 @@ private fun Tape(modifier: Modifier = Modifier) {
                 ) { change, _ -> held = (change.position.x / size.width).coerceIn(0f, 1f) }
             },
         ) {
-            val n = 60; val each = TAPE / n; val w = size.width / n; val mid = size.height / 2
+            // What you've heard, over a ruler with a mark every five seconds and a long one every half minute.
+            val n = TAPE; val w = size.width / n; val under = size.height - 11.dp.toPx(); val mid = under / 2 + 2.dp.toPx(); val hair = 1.dp.toPx()
             val peak = tape.max().coerceAtLeast(.15f)
             for (i in 0 until n) {
-                var v = 0f; for (k in 0 until each) v = maxOf(v, tape[i * each + k])
+                val v = tape[i]
                 val near = (1f - abs((i + .5f) / n - at) * 9f).coerceIn(0f, 1f) * grip
-                val h = (if (v > 0) (size.height * .42f * (v / peak) * (v / peak)).coerceAtLeast(2.dp.toPx()) else 1.6.dp.toPx()) + near * 5.dp.toPx()
+                val h = (if (v > 0) (mid * .82f * (v / peak) * (v / peak)).coerceAtLeast(1.5.dp.toPx()) else hair * .6f) + near * 5.dp.toPx()
                 val x = (i + .5f) * w
-                drawLine(if (i + .5f < at * n) Ink.Text else Ink.Faint.copy(alpha = .5f), Offset(x, mid - h), Offset(x, mid + h), w * .55f, StrokeCap.Round)
+                drawLine(if (i + .5f < at * n) Ink.Text else Ink.Faint.copy(alpha = .6f), Offset(x, mid - h), Offset(x, mid + h), w * .5f)
             }
-            val x = (size.width * at).coerceIn(2.dp.toPx(), size.width - 2.dp.toPx()); val high = size.height * (.42f + .08f * grip)
-            drawLine(Ink.Needle.copy(alpha = .25f), Offset(x, mid - high), Offset(x, mid + high), 11.dp.toPx(), StrokeCap.Round)
-            drawLine(Ink.Needle, Offset(x, mid - high), Offset(x, mid + high), 4.dp.toPx(), StrokeCap.Round)
+            val unit = if (duration > 20 * 60_000) 60_000f else 5_000f
+            val marks = (duration / unit).toInt()
+            for (i in 0..marks) {
+                val x = i * unit / duration * size.width; val major = i % 6 == 0
+                drawLine(if (x <= at * size.width) Ink.Needle else Ink.Faint.copy(alpha = if (major) .9f else .5f), Offset(x, size.height), Offset(x, size.height - (if (major) 9.dp else 5.dp).toPx()), hair)
+            }
+            val x = (size.width * at).coerceIn(hair, size.width - hair); val head = (4 + 1.5f * grip).dp.toPx()
+            drawLine(Ink.Needle, Offset(x, 0f), Offset(x, size.height), 2.dp.toPx())
+            drawPath(Path().apply { moveTo(x - head, 0f); lineTo(x + head, 0f); lineTo(x + head, head * .9f); lineTo(x, head * 2f); lineTo(x - head, head * .9f); close() }, Ink.Needle)
         }
-        Row(Modifier.fillMaxWidth().padding(top = 2.dp), Arrangement.SpaceBetween) {
-            Text(clock((at * duration).toLong()), color = Ink.Text, style = Type.Figure)
-            Text(if (now.durationMs > 0) clock(now.durationMs) else "", color = Ink.Soft, style = Type.Figure)
+        Row(Modifier.fillMaxWidth().padding(top = 5.dp), Arrangement.SpaceBetween, Alignment.Bottom) {
+            Text(digits((at * duration).toLong()), color = Ink.Text, style = Type.big(27))
+            Text(if (now.durationMs > 0) digits(now.durationMs) else "", Modifier.padding(bottom = 3.dp), Ink.Soft, style = Type.Lit)
         }
     }
 }
@@ -606,15 +630,15 @@ fun EqPanel(modifier: Modifier = Modifier) {
                     ) {
                         meter.frame
                         val cap = Size((size.width * .8f).coerceAtMost(30.dp.toPx()), 22.dp.toPx())
-                        val run = size.height - cap.height; val x = size.width / 2; val slot = 8.dp.toPx(); val r = CornerRadius(3.dp.toPx())
+                        val run = size.height - cap.height; val x = size.width / 2; val slot = 6.dp.toPx(); val r = CornerRadius.Zero
                         // Each slot shows its own part of the music, so you can see what you're changing.
                         drawRoundRect(Ink.Glow.copy(alpha = .1f), Offset(x - slot / 2, cap.height / 2), Size(slot, run), r)
                         val v = maxOf(meter.bands[i * 24 / 10], meter.bands[(i * 24 / 10 + 1).coerceAtMost(23)])
                         if (v > .02f) drawRoundRect(Brush.verticalGradient(Ink.skin.spectrum.reversed(), cap.height / 2, cap.height / 2 + run), Offset(x - slot / 2, cap.height / 2 + run * (1 - v)), Size(slot, run * v), r, alpha = .85f)
                         val y = run * (.5f - shown / (EQ_RANGE * 2))
                         val area = Rect(Offset(x - cap.width / 2, y), cap)
-                        keycap(0f, 8.dp.toPx(), on = lit * .6f, area = area)
-                        drawLine(lerp(Ink.Faint, Ink.Needle, lit), Offset(area.left + 7.dp.toPx(), area.center.y), Offset(area.right - 7.dp.toPx(), area.center.y), 2.5.dp.toPx(), StrokeCap.Round)
+                        keycap(0f, 3.dp.toPx(), on = lit * .6f, area = area)
+                        drawLine(lerp(Ink.Faint, Ink.Needle, lit), Offset(area.left + 7.dp.toPx(), area.center.y), Offset(area.right - 7.dp.toPx(), area.center.y), 2.dp.toPx())
                     }
                     Text(name, Modifier.padding(top = 6.dp), softColor, style = Type.Nav, maxLines = 1, softWrap = false)
                 }

@@ -230,6 +230,6 @@ private fun Messages(modifier: Modifier) {
         // Keeps the text in place while it fades out.
         var shown by remember { mutableStateOf("") }
         message?.let { shown = it }
-        Text(shown, Modifier.background(Ink.Text, RoundedCornerShape(17.dp)).padding(horizontal = 18.dp, vertical = 14.dp).semantics { liveRegion = LiveRegionMode.Polite }, Ink.Body, style = Type.Tab)
+        Text(shown, Modifier.background(Ink.Text, RoundedCornerShape(Corner.Key)).padding(horizontal = 18.dp, vertical = 14.dp).semantics { liveRegion = LiveRegionMode.Polite }, Ink.Body, style = Type.Tab)
     }
 }

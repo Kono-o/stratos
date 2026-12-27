@@ -37,7 +37,6 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -187,8 +186,8 @@ fun ArtistScreen(id: String, padding: PaddingValues) {
         if (page == null) return@Page
         val artist = page.artist
         item("header") {
-            Glass(Modifier.fillMaxWidth().padding(horizontal = Gutter).height(370.dp), 32.dp) {
-                DotPicture(artist.art ?: artist.banner, 56, 56, Modifier.fillMaxSize())
+            Glass(Modifier.fillMaxWidth().padding(horizontal = Gutter).height(380.dp)) {
+                DotPicture(artist.art ?: artist.banner, 56, 56, Modifier.fillMaxSize(), artist.name)
                 Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Brush.verticalGradient(listOf(Ink.Glass.copy(alpha = 0f), Ink.Glass.copy(alpha = .88f), Ink.Glass))).padding(start = 20.dp, end = 20.dp, top = 70.dp, bottom = 20.dp)) {
                     Text(artist.name, Modifier.semantics { heading() }, Ink.Glow, style = Type.big(34), maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (artist.followers > 0) Text(count(artist.followers, "follower"), Modifier.padding(top = 4.dp), Ink.GlowSoft, style = Type.Lit)

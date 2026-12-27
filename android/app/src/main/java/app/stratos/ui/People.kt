@@ -1,10 +1,8 @@
 package app.stratos.ui
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -35,8 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -141,13 +137,13 @@ private fun Rhythm(days: List<LongArray>) {
     val total = days.sumOf { it.sum() }
     val measure = androidx.compose.ui.text.rememberTextMeasurer()
     val month = java.time.format.DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())
-    Column(Modifier.fillMaxWidth().padding(horizontal = Gutter).panel(26.dp).padding(horizontal = 14.dp, vertical = 16.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = Gutter).panel().padding(horizontal = 14.dp, vertical = 16.dp)) {
         Canvas(Modifier.fillMaxWidth().aspectRatio(1.27f).semantics { contentDescription = "Listening over the last 16 days, ${span(total)} in total" }) {
             val ink = Ink.Text
             val gutter = 24.dp.toPx(); val head = 24.dp.toPx()
             val cell = min((size.width - gutter) / 16, (size.height - head) / 12)
             fun label(text: String, x: Float, y: Float, centre: Boolean) { val t = measure.measure(text, Type.Figure); drawText(t, ink, Offset(if (centre) (x - t.size.width / 2).coerceIn(0f, size.width - t.size.width) else x, y - t.size.height / 2)) }
-            drawRoundRect(Ink.Needle.copy(alpha = .2f), Offset(gutter + 15 * cell, head - cell * .1f), Size(cell, cell * 12.2f), CornerRadius(cell * .35f))
+            drawRoundRect(Ink.Needle.copy(alpha = .2f), Offset(gutter + 15 * cell, head - cell * .1f), Size(cell, cell * 12.2f), CornerRadius(cell * .08f))
             listOf(0, 5, 10).forEach { c -> label(today.minusDays((15 - c).toLong()).format(month), gutter + (c + .5f) * cell, 7.dp.toPx(), true) }
             label("Today", gutter + 15.5f * cell, 7.dp.toPx(), true)
             for (r in 0 until 12) {

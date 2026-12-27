@@ -39,12 +39,12 @@ float drops(float2 p) {
 
 half3 sky(float3 n) {
     float y = n.y * 0.5 + 0.5 + 0.09 * sin(n.x * 3.2 + lean.x * 2.0 + time * 0.15) + lean.y * 0.12;
-    half3 c = mix(c4.rgb, c3.rgb, smoothstep(0.02, 0.2, y));
-    c = mix(c, c2.rgb, smoothstep(0.16, 0.36, y));
+    half3 c = mix(c4.rgb, c3.rgb, smoothstep(0.0, 0.12, y));
+    c = mix(c, c2.rgb, smoothstep(0.08, 0.32, y));
     c = mix(c, c0.rgb * 0.55, smoothstep(0.34, 0.5, y));
     c = mix(c, c1.rgb, smoothstep(0.5, 0.68, y));
-    c = mix(c, c3.rgb, smoothstep(0.7, 0.86, y));
-    return mix(c, c4.rgb, smoothstep(0.86, 0.99, y));
+    c = mix(c, c3.rgb, smoothstep(0.76, 0.92, y));
+    return mix(c, c4.rgb, smoothstep(0.93, 1.0, y));
 }
 
 half4 main(float2 at) {

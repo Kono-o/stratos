@@ -23,7 +23,9 @@ import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
+import app.stratos.source.attempt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.floor
 import kotlin.math.max
@@ -52,9 +54,27 @@ fun dither(pixels: IntArray, cols: Int, rows: Int): Dots {
     })
 }
 
+/** Picture servers run by volunteers come and go, so a failure is tried again a few times, further and further apart. */
 private suspend fun bitmap(context: Context, address: String, size: Int): Bitmap? {
-    val request = ImageRequest.Builder(context).data(address).size(size).allowHardware(false).build()
-    return (SingletonImageLoader.get(context).execute(request) as? SuccessResult)?.image?.toBitmap()
+    for (wait in longArrayOf(0, 2_000, 8_000, 25_000)) {
+        delay(wait)
+        val request = ImageRequest.Builder(context).data(address).size(size).allowHardware(false).build()
+        (SingletonImageLoader.get(context).execute(request) as? SuccessResult)?.let { return it.image.toBitmap() }
+    }
+    return null
+}
+
+private val covers = LruCache<String, Bitmap>(24)
+
+/** A small square copy of a cover, for drawing in perspective. */
+@Composable
+fun rememberCover(art: String?): Bitmap? {
+    val address = StratosApp.graph.catalog.art(art) ?: return null
+    val context = LocalContext.current.applicationContext
+    val cover by produceState(covers[address], address) {
+        value = covers[address] ?: withContext(Dispatchers.Default) { attempt { bitmap(context, address, 320) }?.also { covers.put(address, it) } }
+    }
+    return cover
 }
 
 /** Centre-crops into exactly [cols] by [rows] pixels. */
@@ -74,7 +94,7 @@ fun rememberDots(art: String?, cols: Int, rows: Int): Dots? {
     val context = LocalContext.current.applicationContext
     val dots by produceState(made[key], key) {
         value = made[key] ?: withContext(Dispatchers.Default) {
-            runCatching { bitmap(context, address, max(cols, rows) * 4)?.fit(cols, rows)?.let { dither(it, cols, rows) } }.getOrNull()?.also { made.put(key, it) }
+            attempt { bitmap(context, address, max(cols, rows) * 4)?.fit(cols, rows)?.let { dither(it, cols, rows) } }?.also { made.put(key, it) }
         }
     }
     return dots
@@ -89,7 +109,7 @@ fun rememberTint(art: String?): Int? {
     val context = LocalContext.current.applicationContext
     val tint by produceState(tints[address], address) {
         value = tints[address] ?: withContext(Dispatchers.Default) {
-            runCatching {
+            attempt {
                 bitmap(context, address, 64)?.fit(8, 8)?.let { p ->
                     // Weighted towards the more colourful pixels, so spines don't all come out grey.
                     var r = 0f; var g = 0f; var b = 0f; var total = 0f
@@ -100,24 +120,10 @@ fun rememberTint(art: String?): Int? {
                     }
                     android.graphics.Color.rgb((r / total).toInt(), (g / total).toInt(), (b / total).toInt())
                 }
-            }.getOrNull()?.also { tints.put(address, it) }
+            }?.also { tints.put(address, it) }
         }
     }
     return tint
-}
-
-/** A cover's colour as light on a wall: richer than its average, and never murky. */
-@Composable
-fun rememberWall(art: String?): androidx.compose.ui.graphics.Color {
-    val tint = rememberTint(art) ?: return androidx.compose.ui.graphics.Color.Transparent
-    return remember(tint) {
-        val hsv = FloatArray(3)
-        android.graphics.Color.colorToHSV(tint, hsv)
-        // Greys stay grey instead of being pushed to some arbitrary hue.
-        if (hsv[1] > .1f) hsv[1] = (hsv[1] * 1.7f).coerceIn(.45f, .8f)
-        hsv[2] = hsv[2].coerceIn(.55f, .85f)
-        androidx.compose.ui.graphics.Color(android.graphics.Color.HSVToColor(hsv))
-    }
 }
 
 private val brush = Paint().apply { strokeCap = Paint.Cap.SQUARE; style = Paint.Style.STROKE }
@@ -153,8 +159,10 @@ fun DrawScope.lit(dots: Dots, bands: FloatArray? = null, time: Float = 0f, fade:
 }
 
 @Composable
-fun DotPicture(art: String?, cols: Int, rows: Int, modifier: Modifier = Modifier) {
+fun DotPicture(art: String?, cols: Int, rows: Int, modifier: Modifier = Modifier, name: String? = null) {
     val dots = rememberDots(art, cols, rows)
+    // Until there's a picture, or if there never is one, their initial stands in.
+    if (dots == null && name != null) return Initial(name, modifier, framed = false)
     Canvas(modifier) {
         if (dots != null) lit(dots)
         else {

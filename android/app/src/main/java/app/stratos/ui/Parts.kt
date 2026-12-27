@@ -3,13 +3,11 @@ package app.stratos.ui
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -31,7 +29,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,7 +45,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -64,7 +60,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
@@ -75,7 +70,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -126,13 +120,13 @@ fun Art(address: String?, modifier: Modifier = Modifier, filter: ColorFilter? = 
 
 /** A small cover for lists. */
 @Composable
-fun Thumb(address: String?, modifier: Modifier = Modifier) = Art(address, modifier.clip(RoundedCornerShape(11.dp)))
+fun Thumb(address: String?, modifier: Modifier = Modifier) = Art(address, modifier.clip(RoundedCornerShape(Corner.Art)))
 
 @Composable
 fun Blank(modifier: Modifier = Modifier, color: Color = Color(0xFF3A3D40)) = Canvas(modifier.clipToBounds()) {
     val gap = 6.dp.toPx(); val dot = 1.6.dp.toPx()
     var y = gap / 2
-    while (y < size.height) { var x = gap / 2; while (x < size.width) { drawRoundRect(color, Offset(x - dot / 2, y - dot / 2), Size(dot, dot), CornerRadius(dot * .3f)); x += gap }; y += gap }
+    while (y < size.height) { var x = gap / 2; while (x < size.width) { drawRoundRect(color, Offset(x - dot / 2, y - dot / 2), Size(dot, dot), CornerRadius.Zero); x += gap }; y += gap }
 }
 
 /** A playlist's cover: its first artwork, or a grid once it has four different ones. */
@@ -157,7 +151,7 @@ fun PageTitle(text: String, modifier: Modifier = Modifier, actions: @Composable 
 fun SectionTitle(text: String, modifier: Modifier = Modifier, action: String? = null, first: Boolean = false, onAction: () -> Unit = {}) =
     Row(modifier.fillMaxWidth().padding(start = Gutter, end = Gutter - 12.dp, top = if (first) 8.dp else 30.dp, bottom = 8.dp).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(text, Modifier.weight(1f).semantics { heading() }, style = Type.Section, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (action != null) Text(action, Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = "$action, $text", onClick = onAction).padding(horizontal = 12.dp, vertical = 13.dp), Ink.Soft, style = Type.Tab)
+        if (action != null) Text(action, Modifier.clip(RoundedCornerShape(Corner.Key)).clickable(role = Role.Button, onClickLabel = "$action, $text", onClick = onAction).padding(horizontal = 12.dp, vertical = 13.dp), Ink.Soft, style = Type.Tab)
     }
 
 @Composable
@@ -196,7 +190,7 @@ fun Card(title: String, subtitle: String?, width: Dp, onClick: () -> Unit, modif
 /** Artists are shown on glass, drawn in light, so they never read as another album. */
 @Composable
 fun Portrait(name: String, art: String?, modifier: Modifier = Modifier, cols: Int = 40, rows: Int = 48, onClick: () -> Unit) = Column(modifier.clickable(onClickLabel = "Open artist", onClick = onClick)) {
-    Glass(Modifier.fillMaxWidth().aspectRatio(cols / rows.toFloat()), 20.dp) { DotPicture(art, cols, rows, Modifier.fillMaxSize()) }
+    Glass(Modifier.fillMaxWidth().aspectRatio(cols / rows.toFloat())) { DotPicture(art, cols, rows, Modifier.fillMaxSize(), name) }
     Text(name, Modifier.padding(top = 9.dp, start = 2.dp), style = Type.Tab, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
@@ -216,7 +210,7 @@ fun TrackRow(
 ) {
     val onGlass = LocalLit.current
     Row(
-        modifier.fillMaxWidth().padding(horizontal = if (onGlass) 8.dp else Gutter - 9.dp).clip(RoundedCornerShape(17.dp))
+        modifier.fillMaxWidth().padding(horizontal = if (onGlass) 8.dp else Gutter - 9.dp).clip(RoundedCornerShape(Corner.Key))
             .then(if (playing) Modifier.background(if (onGlass) Ink.Glow.copy(alpha = .1f) else Ink.Panel) else Modifier)
             .combinedClickable(onLongClick = onMore, onLongClickLabel = "More options", onClick = onClick)
             .semantics { if (playing) stateDescription = "Playing" }
@@ -232,7 +226,7 @@ fun TrackRow(
                 Text(detail ?: track.artist, color = softColor, style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (playing) Glass(Modifier.padding(start = 10.dp).size(42.dp, 30.dp), 10.dp) { MeterBars(StratosApp.graph.player.now.watch(StratosApp.graph.player.now.value).playing, Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 6.dp), 6, 5) }
+        if (playing) Glass(Modifier.padding(start = 10.dp).size(40.dp, 28.dp), Corner.Art) { MeterBars(StratosApp.graph.player.now.watch(StratosApp.graph.player.now.value).playing, Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 6.dp), 6, 5) }
         if (trailing != null) trailing()
         else if (track.durationMs > 0 && !playing) Text(clock(track.durationMs), Modifier.padding(start = 10.dp), softColor, style = Type.Figure)
         if (onMore != null) IconButton(R.drawable.ic_more_vert, "More options for ${track.title}", Modifier.size(42.dp, 48.dp), softColor, 19.dp, onClick = onMore)
@@ -254,9 +248,9 @@ fun Tabs(tabs: List<String>, selected: Int, modifier: Modifier = Modifier, onSel
         launch { wide.animateTo(spot.second, spring(.8f, 300f)) }
         scroll.animateScrollTo((spot.first - 40).toInt().coerceAtLeast(0))
     }
-    BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = Gutter - 4.dp).well(18.dp).clip(RoundedCornerShape(18.dp))) {
+    BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = Gutter - 4.dp).well(Corner.Panel).clip(RoundedCornerShape(Corner.Panel))) {
         Row(
-            Modifier.horizontalScroll(scroll).widthIn(min = maxWidth).height(50.dp).padding(4.dp).drawBehind { if (wide.value > 0) keycap(0f, 14.dp.toPx(), area = Rect(Offset(at.value, 0f), Size(wide.value, size.height))) },
+            Modifier.horizontalScroll(scroll).widthIn(min = maxWidth).height(50.dp).padding(4.dp).drawBehind { if (wide.value > 0) keycap(0f, Corner.Key.toPx(), on = .8f, area = Rect(Offset(at.value, 0f), Size(wide.value, size.height))) },
             Arrangement.SpaceBetween, Alignment.CenterVertically,
         ) {
             tabs.forEachIndexed { i, tab ->
@@ -275,7 +269,7 @@ fun Tabs(tabs: List<String>, selected: Int, modifier: Modifier = Modifier, onSel
 
 @Composable
 fun Action(text: String, modifier: Modifier = Modifier, @DrawableRes icon: Int? = null, primary: Boolean = true, enabled: Boolean = true, onClick: () -> Unit) =
-    Key(text, modifier.heightIn(min = 52.dp), finish = if (primary) Finish.Bright else Finish.Plain, radius = 17.dp, enabled = enabled, onClick = onClick) {
+    Key(text, modifier.heightIn(min = 52.dp), finish = if (primary) Finish.Bright else Finish.Plain, enabled = enabled, onClick = onClick) {
         Row(Modifier.padding(horizontal = 20.dp, vertical = 15.dp), Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
             if (icon != null) Glyph(icon, tint = LocalContentColor.current, size = 19.dp)
             Text(text, color = LocalContentColor.current, style = Type.Button, maxLines = 1)
@@ -296,7 +290,7 @@ fun Field(
         singleLine = singleLine, keyboardOptions = keyboard, keyboardActions = actions, visualTransformation = transform, interactionSource = touch,
     ) { inner ->
         Row(
-            Modifier.fillMaxWidth().well(17.dp).drawBehind { if (ring > 0) drawRoundRect(Ink.Needle.copy(alpha = ring), Offset(1.dp.toPx(), 1.dp.toPx()), Size(size.width - 2.dp.toPx(), size.height - 2.dp.toPx()), CornerRadius(16.dp.toPx()), style = Stroke(1.6.dp.toPx())) }
+            Modifier.fillMaxWidth().well(Corner.Key).drawBehind { if (ring > 0) drawRoundRect(Ink.Needle.copy(alpha = ring), Offset(1.dp.toPx(), 1.dp.toPx()), Size(size.width - 2.dp.toPx(), size.height - 2.dp.toPx()), CornerRadius(Corner.Key.toPx() - 1.dp.toPx()), style = Stroke(1.5.dp.toPx())) }
                 .heightIn(min = 54.dp).padding(start = 17.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -315,11 +309,11 @@ fun Field(
 @Composable
 fun Toggle(on: Boolean, modifier: Modifier = Modifier) {
     val x by animateFloatAsState(if (on) 1f else 0f, spring(.55f, 500f), label = "toggle")
-    Canvas(modifier.size(54.dp, 32.dp)) {
+    Canvas(modifier.size(52.dp, 28.dp)) {
         val lit = x.coerceIn(0f, 1f)
-        drawWell(11.dp.toPx(), lerp(if (Ink.skin.black) Color(0xFF17181B) else Ink.Well, Ink.Needle, lit))
-        val pad = 4.dp.toPx(); val w = 24.dp.toPx() + 4.dp.toPx() * (1 - abs(lit * 2 - 1))
-        keycap(0f, 8.dp.toPx(), if (Ink.skin.light) Finish.Plain else if (on) Finish.Bright else Finish.Plain, area = Rect(Offset(pad + (size.width - w - pad * 2) * x, pad), Size(w, size.height - pad * 2)))
+        drawWell(Corner.Key.toPx(), lerp(Ink.Well, Ink.Needle, lit))
+        val pad = 3.dp.toPx(); val w = 22.dp.toPx() + 4.dp.toPx() * (1 - abs(lit * 2 - 1))
+        keycap(0f, 3.dp.toPx(), if (Ink.skin.light) Finish.Plain else if (on) Finish.Bright else Finish.Plain, area = Rect(Offset(pad + (size.width - w - pad * 2) * x, pad), Size(w, size.height - pad * 2)))
     }
 }
 
@@ -350,10 +344,10 @@ fun Notice(title: String, body: String, modifier: Modifier = Modifier, action: S
 fun RowPlaceholders(count: Int = 6) = Column {
     repeat(count) {
         Row(Modifier.padding(horizontal = Gutter, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(50.dp).well(11.dp))
+            Box(Modifier.size(50.dp).well(Corner.Art))
             Column(Modifier.padding(start = 12.dp)) {
-                Box(Modifier.size((150 + it * 23 % 70).dp, 14.dp).well(5.dp))
-                Box(Modifier.padding(top = 8.dp).size((80 + it * 31 % 50).dp, 11.dp).well(4.dp))
+                Box(Modifier.size((150 + it * 23 % 70).dp, 14.dp).well(Corner.Tiny))
+                Box(Modifier.padding(top = 8.dp).size((80 + it * 31 % 50).dp, 11.dp).well(Corner.Tiny))
             }
         }
     }
@@ -363,6 +357,8 @@ fun clock(ms: Long): String {
     val s = ms / 1000
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 }
+/** Always two and two, so it doesn't jump about as it counts. */
+fun digits(ms: Long) = if (ms >= 3_600_000) clock(ms) else "%02d:%02d".format(ms / 60_000, ms / 1000 % 60)
 fun span(ms: Long): String {
     val m = ms / 60_000
     return if (m >= 60) "${m / 60} hr ${m % 60} min" else "$m min"

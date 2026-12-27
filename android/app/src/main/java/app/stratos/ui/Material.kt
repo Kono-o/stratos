@@ -97,7 +97,7 @@ fun View.tick(kind: Int = HapticFeedbackConstants.CLOCK_TICK) {
     if (StratosApp.graph.prefs.settings.value.haptics) performHapticFeedback(kind)
 }
 
-/** Barely-there texture. It gives soft-touch plastic some tooth and keeps long gradients from banding. */
+/** Barely-there texture. It keeps long gradients from banding. */
 private val grain by lazy {
     val size = 256
     val random = Random(7)
@@ -105,54 +105,67 @@ private val grain by lazy {
     ShaderBrush(ImageShader(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), TileMode.Repeated, TileMode.Repeated))
 }
 
-/** What everything sits on. In black mode it's nothing at all, so those pixels stay off. */
+/** What everything sits on. In the dark that's nothing at all, so those pixels stay off. */
 fun Modifier.body(): Modifier = drawBehind {
-    if (Ink.skin.black) return@drawBehind drawRect(Color.Black)
+    if (!Ink.skin.light) return@drawBehind drawRect(Ink.skin.top)
     drawRect(Brush.verticalGradient(listOf(Ink.skin.top, Ink.skin.bottom)))
     drawRect(grain)
 }
 
-/** A soft shadow built from a few stacked shapes, so it looks the same on every Android version. */
+/** A soft shadow built from a few stacked shapes, so it looks the same on every Android version. Black has none to cast. */
 fun DrawScope.shadow(area: Rect, radius: Float, spread: Float, drop: Float, strength: Float) {
-    if (Ink.skin.black) return
+    if (!Ink.skin.light) return
     for (i in 6 downTo 1) {
         val grow = spread * i / 6
         drawRoundRect(Color.Black.copy(alpha = strength / 6), Offset(area.left - grow, area.top - grow + drop), Size(area.width + grow * 2, area.height + grow * 2), CornerRadius(radius + grow))
     }
 }
 
-/** Light gathering along the rim of something solid, fading as it goes round. */
+/** A fine edge. In the dark it's what separates one thing from the next. */
+fun DrawScope.edge(r: Float, color: Color = Ink.Line, at: Offset = Offset.Zero, area: Size = size) {
+    val hair = 1.dp.toPx()
+    drawRoundRect(color, at + Offset(hair / 2, hair / 2), Size(area.width - hair, area.height - hair), CornerRadius(r - hair / 2), style = Stroke(hair))
+}
+
+/** Light catching the top of something solid. It slides along as the phone tilts. */
 fun DrawScope.rim(r: Float, strength: Float = 1f, at: Offset = Offset.Zero, area: Size = size) {
     val hair = 1.dp.toPx()
-    val a = (if (Ink.skin.light) .95f else if (Ink.skin.black) .15f else .13f) * strength
+    val a = (if (Ink.skin.light) .95f else .2f) * strength
     drawRoundRect(
-        Brush.linearGradient(listOf(Color.White.copy(alpha = a), Color.White.copy(alpha = a * .22f), Color.White.copy(alpha = a * .4f)), at + Offset(area.width * (.3f - Tilt.x * .3f), 0f), at + Offset(area.width * (.7f + Tilt.x * .3f), area.height)),
+        Brush.linearGradient(listOf(Color.White.copy(alpha = a), Color.White.copy(alpha = a * .3f), Color.White.copy(alpha = a * .3f)), at + Offset(area.width * (.3f - Tilt.x * .3f), 0f), at + Offset(area.width * (.7f + Tilt.x * .3f), area.height)),
         at + Offset(hair / 2, hair / 2), Size(area.width - hair, area.height - hair), CornerRadius(r - hair / 2), style = Stroke(hair),
     )
 }
 
 /** A raised card. */
-fun Modifier.panel(radius: Dp = 22.dp, fill: Color? = null): Modifier = drawBehind { drawPanel(radius.toPx(), fill ?: Ink.Panel) }
+fun Modifier.panel(radius: Dp = Corner.Panel, fill: Color? = null): Modifier = drawBehind { drawPanel(radius.toPx(), fill ?: Ink.Panel) }
 
 fun DrawScope.drawPanel(r: Float, fill: Color) {
-    shadow(Rect(Offset.Zero, size), r, 12.dp.toPx(), 5.dp.toPx(), if (Ink.skin.light) .09f else .26f)
+    shadow(Rect(Offset.Zero, size), r, 9.dp.toPx(), 3.dp.toPx(), .1f)
     drawRoundRect(fill, cornerRadius = CornerRadius(r))
-    drawRoundRect(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (Ink.skin.light) .6f else .035f), Color.Transparent), endY = 90.dp.toPx()), cornerRadius = CornerRadius(r))
-    rim(r, .7f)
+    edge(r)
 }
 
 @Composable
-fun Panel(modifier: Modifier = Modifier, radius: Dp = 22.dp, content: @Composable ColumnScope.() -> Unit) =
+fun Panel(modifier: Modifier = Modifier, radius: Dp = Corner.Panel, content: @Composable ColumnScope.() -> Unit) =
     Column(modifier.fillMaxWidth().padding(horizontal = Gutter).panel(radius).clip(RoundedCornerShape(radius)), content = content)
 
-/** Pressed into the surface. */
-fun Modifier.well(radius: Dp = 14.dp, fill: Color? = null): Modifier = drawBehind { drawWell(radius.toPx(), fill ?: Ink.Well) }
+/** Cut into the surface. */
+fun Modifier.well(radius: Dp = Corner.Key, fill: Color? = null): Modifier = drawBehind { drawWell(radius.toPx(), fill ?: Ink.Well) }
 
 fun DrawScope.drawWell(r: Float, fill: Color) {
     drawRoundRect(fill, cornerRadius = CornerRadius(r))
-    drawRoundRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = if (Ink.skin.light) .09f else .3f), Color.Transparent), endY = 14.dp.toPx()), cornerRadius = CornerRadius(r))
-    val hair = 1.dp.toPx()
-    drawRoundRect(Brush.verticalGradient(listOf(Color.Transparent, Color.White.copy(alpha = if (Ink.skin.light) .9f else if (Ink.skin.black) .13f else .07f))), Offset(hair / 2, hair / 2), Size(size.width - hair, size.height - hair), CornerRadius(r), style = Stroke(hair))
+    if (Ink.skin.light) drawRoundRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .08f), Color.Transparent), endY = 10.dp.toPx()), cornerRadius = CornerRadius(r))
+    edge(r)
+}
+
+/** Evenly spaced marks, like the edge of a ruler, with a longer one every [major]. [lit] says how strongly each is on, 0 to 1. */
+fun DrawScope.ruler(count: Int, major: Int, top: Float, high: Float, color: Color, on: Color = Ink.Needle, inset: Float = 0f, lit: (Int) -> Float = { 0f }) {
+    val step = (size.width - inset * 2) / count; val hair = 1.dp.toPx()
+    for (i in 0..count) {
+        val v = lit(i); val x = inset + i * step
+        drawLine(lerp(color, on, v), Offset(x, top), Offset(x, top + high * (if (i % major == 0) 1f else .55f)), hair * (1f + v * .5f))
+    }
 }
 
 /** Black glass. Whatever is inside reads as light. */
@@ -161,11 +174,11 @@ val textColor @Composable get() = if (LocalLit.current) Ink.Glow else Ink.Text
 val softColor @Composable get() = if (LocalLit.current) Ink.GlowSoft else Ink.Soft
 
 @Composable
-fun Glass(modifier: Modifier = Modifier, radius: Dp = 18.dp, align: Alignment = Alignment.TopStart, content: @Composable BoxScope.() -> Unit) = Box(
+fun Glass(modifier: Modifier = Modifier, radius: Dp = Corner.Glass, align: Alignment = Alignment.TopStart, framed: Boolean = true, content: @Composable BoxScope.() -> Unit) = Box(
     modifier.clip(RoundedCornerShape(radius)).drawWithContent {
         drawRect(Ink.Glass)
         drawContent()
-        rim(radius.toPx(), if (Ink.skin.light) .16f else .8f)
+        if (framed && !Ink.skin.light) edge(radius.toPx())
     },
     align,
 ) { CompositionLocalProvider(LocalLit provides true, LocalContentColor provides Ink.Glow) { content() } }
@@ -179,28 +192,26 @@ fun DrawScope.lamp(at: Offset, on: Float, radius: Float = 2.4.dp.toPx(), color: 
 enum class Finish { Plain, Bright }
 
 /**
- * A soft gel key. [press] sinks it, [on] lights it from underneath.
+ * A machined key. [press] sinks it, [on] lights it from underneath.
  */
 fun DrawScope.keycap(press: Float, r: Float, finish: Finish = Finish.Plain, on: Float = 0f, area: Rect = Rect(Offset.Zero, size)) {
     val light = Ink.skin.light
     val bright = finish == Finish.Bright
-    val top = if (!bright) Ink.skin.keyTop else if (light) Color(0xFF34363D) else Color.White
-    val bottom = if (!bright) Ink.skin.keyBottom else if (light) Color(0xFF131419) else Color(0xFFD9DBE3)
+    val top = if (!bright) Ink.skin.keyTop else if (light) Color(0xFF25292B) else Color(0xFFEDF3F3)
+    val bottom = if (!bright) Ink.skin.keyBottom else if (light) Color(0xFF0C0E0F) else Color(0xFFB3BFC0)
     val up = 1 - press
-    shadow(area, r, 6.dp.toPx() * up + 1f, 3.dp.toPx() * up, if (light) .13f else .3f)
+    shadow(area, r, 4.dp.toPx() * up + 1f, 2.dp.toPx() * up, .13f)
     val corner = CornerRadius(r)
-    drawRoundRect(Brush.verticalGradient(listOf(lerp(top, bottom, press * .7f), lerp(bottom, Color.Black, press * (if (light) .06f else .2f))), area.top, area.bottom), area.topLeft, area.size, corner)
-    // One broad, soft light above. It slides as the phone tilts.
-    val sheen = if (bright) (if (light) .14f else .0f) else if (light) .9f else .1f
-    if (sheen > 0) drawRoundRect(Brush.radialGradient(listOf(Color.White.copy(alpha = sheen * (.4f + .6f * up)), Color.Transparent), Offset(area.center.x - Tilt.x * area.width * .5f, area.top - area.height * .15f), max(area.width * .7f, area.height * .8f)), area.topLeft, area.size, corner)
-    if (on > 0) drawRoundRect(Brush.radialGradient(listOf(Ink.Needle.copy(alpha = (if (light) .26f else .36f) * on), Color.Transparent), Offset(area.center.x, area.bottom + area.height * .1f), max(area.width * .62f, area.height * .85f)), area.topLeft, area.size, corner)
-    rim(r, if (bright) .5f else 1f, area.topLeft, area.size)
+    drawRoundRect(Brush.verticalGradient(listOf(lerp(top, bottom, press * .8f), lerp(bottom, Color.Black, press * (if (light) .06f else .3f))), area.top, area.bottom), area.topLeft, area.size, corner)
+    if (on > 0) drawRoundRect(Brush.radialGradient(listOf(Ink.Needle.copy(alpha = (if (light) .2f else .42f) * on), Color.Transparent), Offset(area.center.x, area.bottom + area.height * .1f), max(area.width * .62f, area.height * .85f)), area.topLeft, area.size, corner)
+    if (!bright) edge(r, if (light) Ink.Line.copy(alpha = .7f) else Ink.Line, area.topLeft, area.size)
+    rim(r, if (bright) (if (light) .2f else 1.6f) else up, area.topLeft, area.size)
 }
 
 /** The little bar on keys that stay on. */
 fun DrawScope.bar(on: Float, y: Float = size.height - 6.dp.toPx(), x: Float = size.width / 2) {
-    val w = (7 + 7 * on).dp.toPx(); val h = 2.5.dp.toPx()
-    drawRoundRect(lerp(Ink.Faint.copy(alpha = .4f), Ink.Needle, on), Offset(x - w / 2, y - h / 2), Size(w, h), CornerRadius(1.dp.toPx()))
+    val w = (8 + 10 * on).dp.toPx(); val h = 2.dp.toPx()
+    drawRect(lerp(Ink.Faint.copy(alpha = .5f), Ink.Needle, on), Offset(x - w / 2, y - h / 2), Size(w, h))
 }
 
 /**
@@ -209,7 +220,7 @@ fun DrawScope.bar(on: Float, y: Float = size.height - 6.dp.toPx(), x: Float = si
  */
 @Composable
 fun Key(
-    label: String, modifier: Modifier = Modifier, lamp: Boolean? = null, finish: Finish = Finish.Plain, radius: Dp = 14.dp,
+    label: String, modifier: Modifier = Modifier, lamp: Boolean? = null, finish: Finish = Finish.Plain, radius: Dp = Corner.Key,
     enabled: Boolean = true, role: Role = Role.Button, onClick: () -> Unit, content: @Composable BoxScope.() -> Unit,
 ) {
     val touch = remember { MutableInteractionSource() }
@@ -226,7 +237,7 @@ fun Key(
             .clickable(touch, null, enabled, role = role, onClickLabel = label, onClick = onClick).semantics { contentDescription = label },
         Alignment.Center,
     ) {
-        val color = if (finish == Finish.Bright) (if (Ink.skin.light) Color.White else Color(0xFF0C0C10)) else lerp(Ink.Text, Ink.Needle, lit)
+        val color = if (finish == Finish.Bright) (if (Ink.skin.light) Color.White else Color(0xFF060707)) else lerp(Ink.Text, Ink.Needle, lit)
         CompositionLocalProvider(LocalContentColor provides color, LocalLit provides false) { Box(contentAlignment = Alignment.Center, content = content) }
     }
 }

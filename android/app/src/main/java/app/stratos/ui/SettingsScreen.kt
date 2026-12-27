@@ -4,12 +4,10 @@ import android.content.Intent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -38,13 +36,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -107,7 +106,7 @@ fun SettingsScreen(padding: PaddingValues) {
         }
         item("main") {
             Group {
-                SettingRow("Look", "${Modes.first { it.first == s.mode }.second}, ${shade(s.colour).name}", icon = R.drawable.ic_palette) { shell.go(LookRoute) }
+                SettingRow("Look", "${(Modes.firstOrNull { it.first == s.mode } ?: Modes.first()).second}, ${shade(s.colour).name}", icon = R.drawable.ic_palette) { shell.go(LookRoute) }
                 SettingRow("Sound", if (s.eqOn) "Equaliser on" + (EqPresets.entries.firstOrNull { it.value == s.eq }?.let { ", ${it.key.lowercase()}" } ?: "") else "Equaliser off", icon = R.drawable.ic_tune) { shell.go(SoundRoute) }
                 SettingRow("Music sources", if (sources.isEmpty()) "None switched on" else sources.joinToString(", "), icon = R.drawable.ic_dns) { shell.go(SourcesRoute) }
                 SettingRow("Storage and privacy", if (s.wifiOnly) "Saves songs over Wi-Fi only" else "Saves songs over any connection", icon = R.drawable.ic_download) { shell.go(StorageRoute) }
@@ -138,12 +137,20 @@ fun Swatch(shade: Shade, on: Boolean, modifier: Modifier = Modifier, onClick: ()
     Click(held)
     Column(modifier.selectable(on, touch, null, role = Role.RadioButton, onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
         Canvas(Modifier.fillMaxWidth().aspectRatio(1.18f).graphicsLayer { val s = 1 - press * .07f; scaleX = s; scaleY = s }) {
-            val gap = 5.dp.toPx() * ring.coerceIn(0f, 1f); val r = 22.dp.toPx()
+            val gap = 5.dp.toPx() * ring.coerceIn(0f, 1f); val r = Corner.Panel.toPx()
             if (ring > .01f) drawRoundRect(Ink.Needle.copy(alpha = ring.coerceIn(0f, 1f)), Offset(1.dp.toPx(), 1.dp.toPx()), Size(size.width - 2.dp.toPx(), size.height - 2.dp.toPx()), CornerRadius(r), style = Stroke(2.2.dp.toPx()))
-            val area = Size(size.width - gap * 2, size.height - gap * 2); val at = Offset(gap, gap); val c = CornerRadius(r - gap)
-            drawRoundRect(Brush.linearGradient(shade.spectrum.take(4), at, at + Offset(area.width, area.height)), at, area, c)
-            drawRoundRect(Brush.radialGradient(listOf(Color.White.copy(alpha = .55f), Color.Transparent), at + Offset(area.width * (.3f - Tilt.x * .7f), -area.height * .1f), area.width * .75f), at, area, c)
-            drawRoundRect(Brush.radialGradient(listOf(shade.spectrum[3].copy(alpha = .8f), Color.Transparent), at + Offset(area.width * .8f, area.height * 1.1f), area.width * .6f), at, area, c)
+            // A corner of a record, pressed in that colour
+            val inset = 1.dp.toPx() + gap
+            val window = Path().apply { addRoundRect(RoundRect(inset, inset, size.width - inset, size.height - inset, CornerRadius(Corner.Art.toPx()))) }
+            clipPath(window) {
+                drawRect(Color.Black)
+                val c = Offset(size.width * .5f, size.height * .98f); val r = size.width * .56f
+                drawCircle(Brush.radialGradient(.3f to shade.spectrum[1], 1f to shade.spectrum[2], center = c, radius = r), r, c)
+                for (i in 1..9) drawCircle(Color.Black.copy(alpha = .28f), r * (.98f - i * .062f), c, style = Stroke(1.dp.toPx()))
+                drawCircle(Brush.sweepGradient(0f to Color.Transparent, .58f to Color.Transparent, .68f + Tilt.x * .08f to Color.White.copy(alpha = .45f), .78f to Color.Transparent, .9f to Color.White.copy(alpha = .16f), 1f to Color.Transparent, center = c), r, c)
+                drawCircle(shade.spectrum[3], r * .36f, c); drawCircle(Color.Black, r * .06f, c)
+            }
+            if (ring < .99f) edge(r, Ink.Line.copy(alpha = 1 - ring.coerceIn(0f, 1f)))
         }
         Text(shade.name, Modifier.padding(top = 8.dp), if (on) Ink.Text else Ink.Soft, style = Type.Tab, maxLines = 1)
     }
@@ -173,12 +180,12 @@ fun LookScreen(padding: PaddingValues) {
     Page("Look", padding) {
         title("Look")
         item("preview") {
-            Glass(Modifier.padding(horizontal = Gutter).padding(top = 14.dp).fillMaxWidth().height(170.dp), 28.dp) { Chrome(rememberMeter(true), Modifier.fillMaxSize()) { 1.7f } }
+            Glass(Modifier.padding(horizontal = Gutter).padding(top = 14.dp).fillMaxWidth().height(170.dp)) { Chrome(rememberMeter(true), Modifier.fillMaxSize()) { 1.7f } }
         }
         item("mode") {
             ModePicker(Modifier.padding(top = 16.dp))
             Text(
-                when (s.mode) { "black" -> "Pure black, for OLED screens"; "light" -> "Bright, for daylight"; "auto" -> "Follows your phone's setting"; else -> "Soft charcoal" },
+                when (s.mode) { "light" -> "Bright, for daylight"; "auto" -> "Follows your phone's setting"; else -> "True black, easy on OLED batteries" },
                 Modifier.padding(start = Gutter, end = Gutter, top = 10.dp, bottom = 20.dp), Ink.Soft, style = Type.Small,
             )
         }

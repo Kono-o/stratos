@@ -69,7 +69,7 @@ fun DrawScope.bars(bands: FloatArray, count: Int = 12, segments: Int = 7) {
         val v = max(bands[i * 2], bands[i * 2 + 1])
         for (s in 0 until segments) {
             val on = v * segments > s + .35f
-            drawRoundRect(if (on) heat(.25f + .75f * s / (segments - 1)) else Ink.Glow.copy(alpha = .07f), Offset(i * (w + gap), size.height - (s + 1) * h + h * .24f), Size(w, h * .72f), androidx.compose.ui.geometry.CornerRadius(h * .24f))
+            drawRoundRect(if (on) heat(.25f + .75f * s / (segments - 1)) else Ink.Glow.copy(alpha = .07f), Offset(i * (w + gap), size.height - (s + 1) * h + h * .24f), Size(w, h * .72f), androidx.compose.ui.geometry.CornerRadius.Zero)
         }
     }
 }
@@ -142,7 +142,7 @@ fun DrawScope.mark(kind: Int, at: Offset, cell: Float, ink: Color) {
         0 -> { val a = cell * .09f; drawLine(ink.copy(alpha = .55f), centre - Offset(a, 0f), centre + Offset(a, 0f), hair); drawLine(ink.copy(alpha = .55f), centre - Offset(0f, a), centre + Offset(0f, a), hair) }
         1 -> { var d = c * .12f; while (d < c * 2) { drawLine(ink.copy(alpha = .7f), o + Offset(max(0f, d - c), min(d, c)), o + Offset(min(d, c), max(0f, d - c)), hair * .85f); d += c * .24f } }
         2 -> { drawCircle(ink, c * .43f, centre, style = Stroke(hair * 1.15f)); drawCircle(ink, c * .09f, centre) }
-        else -> drawRoundRect(ink, o, Size(c, c), androidx.compose.ui.geometry.CornerRadius(c * .24f))
+        else -> drawRoundRect(ink, o, Size(c, c), androidx.compose.ui.geometry.CornerRadius(c * .06f))
     }
 }
 
@@ -173,7 +173,7 @@ fun DrawScope.phase(steps: Steps, tape: FloatArray, at: Float) {
     val cell = min((size.width - margin * 2) / steps.cols, size.height * (if (heard) .68f else .84f) / steps.rows)
     val wide = cell * steps.cols
     val left = (size.width - wide) / 2; val top = if (heard) margin else (size.height - cell * steps.rows) / 2
-    drawRoundRect(Brush.verticalGradient(listOf(Ink.Needle, Ink.Needle.copy(alpha = .55f))), Offset(left + steps.col * cell, top - cell * .1f), Size(cell, cell * steps.rows + cell * .2f), androidx.compose.ui.geometry.CornerRadius(cell * .3f))
+    drawRoundRect(Brush.verticalGradient(listOf(Ink.Needle, Ink.Needle.copy(alpha = .55f))), Offset(left + steps.col * cell, top - cell * .1f), Size(cell, cell * steps.rows + cell * .2f), androidx.compose.ui.geometry.CornerRadius(cell * .08f))
     for (r in 0 until steps.rows) for (c in 0 until steps.cols) {
         val kind = steps.kinds[r * steps.cols + c].toInt()
         // Columns cool as the head moves away from them.
@@ -186,11 +186,30 @@ fun DrawScope.phase(steps: Steps, tape: FloatArray, at: Float) {
     val high = (base - (top + cell * steps.rows) - margin * .7f).coerceAtLeast(8f)
     val peak = tape.max().coerceAtLeast(.15f)
     val w = wide / tape.size
-    tape.forEachIndexed { i, v -> if (v > 0) { val h = high * v * v / (peak * peak); drawLine(ink.copy(alpha = if (i <= at * tape.size) .8f else .3f), Offset(left + (i + .5f) * w, base), Offset(left + (i + .5f) * w, base - h), w * .6f, androidx.compose.ui.graphics.StrokeCap.Round) } }
+    tape.forEachIndexed { i, v -> if (v > 0) { val h = high * v * v / (peak * peak); drawLine(ink.copy(alpha = if (i <= at * tape.size) .8f else .3f), Offset(left + (i + .5f) * w, base), Offset(left + (i + .5f) * w, base - h), w * .6f) } }
 }
 
 @Composable
 fun MeterBars(running: Boolean, modifier: Modifier = Modifier, count: Int = 12, segments: Int = 7) {
     val meter = rememberMeter(running)
     Canvas(modifier) { meter.frame; bars(meter.bands, count, segments) }
+}
+
+/** The sound as one restless line. */
+@Composable
+fun Squiggle(running: Boolean, color: Color, modifier: Modifier = Modifier) {
+    val meter = rememberMeter(running)
+    val path = remember { Path() }
+    Canvas(modifier) {
+        meter.frame
+        val n = 12; val step = size.width / n; val mid = size.height / 2
+        path.rewind(); path.moveTo(0f, mid)
+        for (i in 1..n) {
+            // Swings one way then the other, and calms down towards both ends.
+            val calm = 1f - kotlin.math.abs(i - n / 2f) / (n / 2f) * .8f
+            val y = if (i == n) mid else mid + (if (i % 2 == 0) 1 else -1) * (size.height * .06f + size.height * .44f * meter.bands[(i * 2 - 1).coerceAtMost(23)]) * calm
+            path.quadraticTo((i - .5f) * step, if (i % 2 == 0) mid - (mid - y) * 1.2f else mid + (y - mid) * 1.2f, i * step, mid)
+        }
+        drawPath(path, color, style = Stroke(1.6f * density))
+    }
 }

@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -36,7 +35,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
@@ -51,12 +49,12 @@ import app.stratos.source.MusicBrainz
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Bottom(onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) = ModalBottomSheet(
-    onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp), containerColor = Ink.Panel, contentColor = Ink.Text,
+    onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), shape = RoundedCornerShape(topStart = Corner.Sheet, topEnd = Corner.Sheet), containerColor = Ink.Panel, contentColor = Ink.Text,
     scrimColor = Color(0xB3000000), dragHandle = { Grip() },
 ) { Column(Modifier.verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding().padding(bottom = 16.dp), content = content) }
 
 @Composable
-private fun Grip() = Canvas(Modifier.padding(top = 12.dp, bottom = 16.dp).size(38.dp, 5.dp)) { drawRoundRect(Ink.Faint.copy(alpha = .5f), cornerRadius = CornerRadius(2.dp.toPx())) }
+private fun Grip() = Canvas(Modifier.padding(top = 12.dp, bottom = 16.dp).size(38.dp, 3.dp)) { drawRoundRect(Ink.Faint.copy(alpha = .5f), cornerRadius = CornerRadius.Zero) }
 
 @Composable
 fun Sheets() {
@@ -89,7 +87,7 @@ private fun TrackMenu(sheet: Sheet.TrackMenu) {
     fun done(block: () -> Unit): () -> Unit = { shell.sheet = null; block() }
 
     Row(Modifier.padding(start = Gutter, end = Gutter, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Art(t.art, Modifier.size(64.dp).clip(RoundedCornerShape(16.dp)))
+        Art(t.art, Modifier.size(64.dp).clip(RoundedCornerShape(Corner.Art)))
         Column(Modifier.padding(start = 14.dp)) {
             Text(t.title, style = Type.Section, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text("${t.artist}, from ${t.source}", Modifier.padding(top = 3.dp), Ink.Soft, style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -127,9 +125,9 @@ private fun AddTo(sheet: Sheet.AddTo) {
     val shell = LocalShell.current
     val lists = shell.library.keep("playlists") { shell.library.playlists }.watch(null).orEmpty()
     Text("Add to playlist", Modifier.padding(horizontal = Gutter).padding(bottom = 10.dp), style = Type.Section)
-    ListRow("New playlist", "Start with ${count(sheet.tracks.size, "song")}", null, { shell.sheet = Sheet.NewPlaylist(sheet.tracks) }) { Box(it.well(16.dp), Alignment.Center) { Glyph(R.drawable.ic_add) } }
+    ListRow("New playlist", "Start with ${count(sheet.tracks.size, "song")}", null, { shell.sheet = Sheet.NewPlaylist(sheet.tracks) }) { Box(it.well(Corner.Art), Alignment.Center) { Glyph(R.drawable.ic_add) } }
     lists.forEach { p ->
-        ListRow(p.name, count(p.count, "song"), null, { shell.sheet = null; shell.act("Added to ${p.name}") { shell.library.addToPlaylist(p.id, sheet.tracks) } }) { Covers(p.covers, it.clip(RoundedCornerShape(16.dp))) }
+        ListRow(p.name, count(p.count, "song"), null, { shell.sheet = null; shell.act("Added to ${p.name}") { shell.library.addToPlaylist(p.id, sheet.tracks) } }) { Covers(p.covers, it.clip(RoundedCornerShape(Corner.Art))) }
     }
 }
 

@@ -1,5 +1,34 @@
 package app.stratos.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.draw.drawWithContent
+import kotlin.math.PI
+import kotlin.math.roundToInt
+import kotlin.math.abs
+import kotlin.math.asin
+import kotlin.math.cos
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,7 +43,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,9 +68,6 @@ import app.stratos.cloud.Person
 import app.stratos.data.Track
 import app.stratos.source.Audius
 import app.stratos.source.SearchResults
-import app.stratos.source.attempt
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 
 @Composable
@@ -75,41 +100,79 @@ fun SearchScreen(padding: PaddingValues) {
 private fun Browse(padding: PaddingValues) {
     val shell = LocalShell.current
     val searches = shell.graph.prefs.settings.watch(shell.graph.prefs.settings.value).searches
-    val covers = genreCovers()
-
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
-        if (searches.isNotEmpty()) {
-            item { SectionTitle("Recent", action = "Clear") { shell.graph.prefs.update { it.copy(searches = emptyList()) } } }
-            items(searches.take(4).size, { "recent ${searches[it]}" }) { i ->
-                Row(Modifier.fillMaxWidth().clickable { shell.query = searches[i] }.heightIn(min = 48.dp).padding(start = Gutter, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Glyph(R.drawable.ic_history, tint = Ink.Faint, size = 20.dp)
-                    Text(searches[i], Modifier.weight(1f).padding(horizontal = 14.dp), style = Type.Row, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    IconButton(R.drawable.ic_close, "Remove ${searches[i]}", tint = Ink.Faint, size = 18.dp) {
-                        shell.graph.prefs.update { s -> s.copy(searches = s.searches - searches[i]) }
-                    }
-                }
-            }
+    Column(Modifier.fillMaxSize()) {
+        if (searches.isNotEmpty()) LazyRow(Modifier.padding(top = 12.dp), contentPadding = PaddingValues(horizontal = Gutter), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(searches.size, { searches[it] }) { i -> Key("Search for ${searches[i]}", Modifier.height(42.dp).animateItem(), onClick = { shell.query = searches[i] }) { Row(Modifier.padding(horizontal = 12.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) { Glyph(R.drawable.ic_history, tint = Ink.Faint, size = 17.dp); Text(searches[i], style = Type.Tab, maxLines = 1) } } }
+            item("clear") { Text("Clear", Modifier.height(42.dp).clickable(role = Role.Button, onClickLabel = "Clear recent searches") { shell.graph.prefs.update { it.copy(searches = emptyList()) } }.padding(horizontal = 12.dp, vertical = 11.dp), Ink.Soft, style = Type.Tab) }
         }
-        item { SectionTitle("Browse by genre") }
-        val rows = Audius.genres.chunked(3)
-        items(rows.size, { rows[it].first() }) { i ->
-            Row(Modifier.padding(horizontal = Gutter - 4.dp).padding(bottom = 10.dp), Arrangement.spacedBy(10.dp)) {
-                rows[i].forEach { genre -> Pad(genreName(genre), covers[genre], Modifier.weight(1f)) { shell.go(ChartRoute(genre)) } }
-                repeat(3 - rows[i].size) { Spacer(Modifier.weight(1f)) }
-            }
-        }
-        item { Spacer(Modifier.height(20.dp)) }
+        GenreDial(padding, Modifier.weight(1f))
     }
 }
 
-/** A pad, like on a drum machine, with a window onto whatever leads that chart this week. */
+/** Genres round the edge of a record far bigger than the phone. Scrolling turns it. */
 @Composable
-private fun Pad(name: String, art: String?, modifier: Modifier, onClick: () -> Unit) =
-    Key(name, modifier.aspectRatio(.9f), radius = 24.dp, onClick = onClick) { PadFace(name, art) }
+private fun GenreDial(padding: PaddingValues, modifier: Modifier) {
+    val shell = LocalShell.current
+    val covers = genreCovers()
+    val list = rememberLazyListState()
+    val pitch = 78.dp
+    val view = LocalView.current
+    BoxWithConstraints(modifier.fillMaxWidth().clipToBounds().drawWithContent {
+        drawContent()
+        drawRect(Brush.verticalGradient(listOf(Ink.skin.top, Ink.skin.top.copy(alpha = 0f)), endY = 44.dp.toPx()), size = Size(size.width, 44.dp.toPx()))
+    }) {
+        val big = 560.dp; val edge = 74.dp
+        val eye = (maxHeight - padding.calculateBottomPadding()) * .46f
+        LaunchedEffect(list) { var first = true; snapshotFlow { list.firstVisibleItemIndex }.collect { if (!first) view.tick(); first = false } }
+        Canvas(Modifier.fillMaxSize()) {
+            val r = big.toPx(); val c = Offset(edge.toPx() - r, eye.toPx())
+            val turned = (list.firstVisibleItemIndex * pitch.toPx() + list.firstVisibleItemScrollOffset) / r * 180f / PI.toFloat()
+            val base = vinyl
+            drawCircle(Brush.radialGradient(.8f to lerp(base, Color.Black, .75f), .985f to lerp(base, Color.Black, .25f), 1f to base, center = c, radius = r), r, c)
+            for (i in 1..16) drawCircle(lerp(base, if (i % 5 == 0) Color.White else Color.Black, if (i % 5 == 0) .22f else .4f), r - i * 5.5.dp.toPx(), c, style = Stroke(1.dp.toPx()))
+            // Light pools on it where you're looking
+            drawCircle(Brush.radialGradient(listOf(Color.White.copy(alpha = .16f), Color.Transparent), Offset(edge.toPx() * .3f, eye.toPx() - Tilt.y * 200), 190.dp.toPx()), r, c)
+            drawCircle(Ink.Needle, r, c, style = Stroke(1.5.dp.toPx()))
+            // Marks on the rim, so you can see it turn
+            var a = -40f - turned % 1.2f; var k = -(turned / 1.2f).toInt()
+            while (a < 40f) { rotate(a, c) { val long = Math.floorMod(-k, 5) == 0; drawLine(Color.White.copy(alpha = if (long) .8f else .32f), c + Offset(r - (if (long) 13.dp else 8.dp).toPx(), 0f), c + Offset(r - 3.dp.toPx(), 0f), 1.dp.toPx()) }; a += 1.2f; k-- }
+        }
+        LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(top = 22.dp, bottom = padding.calculateBottomPadding() + 40.dp)) {
+            items(Audius.genres.size, { Audius.genres[it] }) { i ->
+                val genre = Audius.genres[i]
+                val touch = remember { MutableInteractionSource() }
+                val held by touch.collectIsPressedAsState()
+                val press by animateFloatAsState(if (held) 1f else 0f, spring(.4f, 600f), label = "press")
+                Click(held)
+                fun far(): Float { val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == i } ?: return 0f; return item.offset - list.layoutInfo.viewportStartOffset + item.size / 2f }
+                Row(
+                    Modifier.fillMaxWidth().height(pitch).graphicsLayer {
+                        val r = big.toPx(); val y = far() - eye.toPx()
+                        // Rows keep their place down the screen and swing onto the curve.
+                        val angle = asin((y / r).coerceIn(-1f, 1f))
+                        transformOrigin = TransformOrigin(0f, .5f)
+                        translationX = edge.toPx() - r * (1 - cos(angle)) + 8.dp.toPx() + press * 6.dp.toPx()
+                        rotationZ = angle * 180f / PI.toFloat() * .8f
+                        val near = 1f - (abs(y) / (size.height * 3.6f)).coerceIn(0f, 1f)
+                        val s = .8f + .24f * near; scaleX = s; scaleY = s
+                        alpha = .5f + .5f * near
+                    }.clickable(touch, null, onClickLabel = "Open ${genreName(genre)}") { shell.go(ChartRoute(genre)) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(62.dp).clip(CircleShape).background(Ink.Glass).border(1.dp, Ink.Line, CircleShape)) {
+                        DotPicture(covers[genre], 26, 26, Modifier.fillMaxSize())
+                        Canvas(Modifier.fillMaxSize()) { drawCircle(Color.Black, 7.dp.toPx()); drawCircle(Color.White.copy(alpha = .5f), 7.dp.toPx(), style = Stroke(1.dp.toPx())) }
+                    }
+                    Text(genreName(genre), Modifier.padding(start = 15.dp), Ink.Text, style = Type.big(33), maxLines = 1)
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun PadFace(name: String, art: String?, on: Boolean = false) = Column(Modifier.fillMaxSize().padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 12.dp)) {
-    Glass(Modifier.fillMaxWidth().weight(1f), 17.dp) { DotPicture(art, 28, 24, Modifier.fillMaxSize()) }
+    Glass(Modifier.fillMaxWidth().weight(1f)) { DotPicture(art, 28, 24, Modifier.fillMaxSize()) }
     Text(name, Modifier.padding(top = 9.dp, start = 4.dp, end = 4.dp), if (on) Ink.Needle else Ink.Text, style = Type.Tab, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
@@ -160,7 +223,7 @@ private fun Results(r: SearchResults, padding: PaddingValues) {
                 }
                 3 -> items(r.artists.size, { r.artists[it].id }) { i ->
                     val a = r.artists[i]
-                    ListRow(a.name, if (a.followers > 0) count(a.followers, "follower") else "Artist", null, { shell.go(ArtistRoute(a.id)) }) { m -> Glass(m, 16.dp) { DotPicture(a.art, 30, 30, Modifier.fillMaxSize()) } }
+                    ListRow(a.name, if (a.followers > 0) count(a.followers, "follower") else "Artist", null, { shell.go(ArtistRoute(a.id)) }) { m -> Glass(m) { DotPicture(a.art, 30, 30, Modifier.fillMaxSize(), a.name) } }
                 }
                 4 -> when {
                     session == null -> item { Notice("Find your friends", "Sign in to look people up and follow their playlists.", action = "Sign in") { shell.go(AuthRoute()) } }
@@ -192,7 +255,7 @@ fun sourceLabel(id: String) = app.stratos.data.sourceName(id)
 
 @Composable
 private fun TopResult(title: String, detail: String, art: String?, portrait: Boolean, playing: Boolean = false, onClick: () -> Unit) =
-    Glass(Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 16.dp).height(140.dp).clickable(onClick = onClick), 26.dp) {
+    Glass(Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 16.dp).height(140.dp).clickable(onClick = onClick)) {
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
             DotPicture(art, 44, 44, Modifier.fillMaxHeight().aspectRatio(1f))
             Column(Modifier.weight(1f).padding(14.dp)) {
@@ -222,14 +285,14 @@ fun PersonRow(person: Person) {
 
 /** People have no uploaded picture, so their initial is lit up on glass. */
 @Composable
-fun Initial(name: String, modifier: Modifier = Modifier, big: Boolean = false) = Glass(modifier, if (big) 30.dp else 17.dp, Alignment.Center) {
+fun Initial(name: String, modifier: Modifier = Modifier, big: Boolean = false, framed: Boolean = true) = Glass(modifier, if (framed) Corner.Glass else 0.dp, Alignment.Center, framed) {
     Canvas(Modifier.fillMaxSize()) {
         // Everyone's pattern comes from their own name.
-        val seed = name.trim().lowercase().hashCode(); val n = 9; val cell = size.width / n
-        for (r in 0 until n) for (c in 0 until n) {
+        val seed = name.trim().lowercase().hashCode(); val n = 9; val cell = size.width / n; val rows = (size.height / cell).roundToInt()
+        for (r in 0 until rows) for (c in 0 until n) {
             val bit = (seed * 31 + r * 7919 + minOf(c, n - 1 - c) * 104729).let { it xor (it ushr 13) } * 1274126177
             val v = ((bit ushr 16) and 7) / 7f
-            drawRoundRect(heat(v * .75f).copy(alpha = .55f), Offset((c + .5f - .38f * v) * cell, (r + .5f - .38f * v) * cell), Size(cell * .76f * v, cell * .76f * v), CornerRadius(cell * .2f * v))
+            drawRoundRect(heat(v * .75f).copy(alpha = .55f), Offset((c + .5f - .38f * v) * cell, (r + .5f - .38f * v) * cell), Size(cell * .76f * v, cell * .76f * v), CornerRadius.Zero)
         }
     }
     Text(name.trim().take(1).uppercase(), color = Ink.Glow, style = Type.big(if (big) 50 else 23))

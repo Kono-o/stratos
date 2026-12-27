@@ -1,15 +1,12 @@
 package app.stratos.ui
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -46,7 +43,7 @@ fun LibraryScreen(padding: PaddingValues) {
 
     Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
         PageTitle("Library") {
-            if (shell.libraryTab == 2) IconKey(if (shell.libraryGrid) R.drawable.ic_list else R.drawable.ic_grid_view, if (shell.libraryGrid) "Show spines" else "Show covers") { shell.libraryGrid = !shell.libraryGrid }
+            if (shell.libraryTab == 2) IconKey(if (shell.libraryGrid) R.drawable.ic_list else R.drawable.ic_grid_view, if (shell.libraryGrid) "Show as a stack" else "Show covers") { shell.libraryGrid = !shell.libraryGrid }
             IconKey(R.drawable.ic_add, "Add music") { shell.sheet = Sheet.AddMusic }
         }
         Tabs(listOf("Playlists", "Songs", "Albums", "Artists", "Offline"), shell.libraryTab) { shell.libraryTab = it }
@@ -54,7 +51,7 @@ fun LibraryScreen(padding: PaddingValues) {
             when (shell.libraryTab) {
                 0 -> {
                     item("likes") {
-                        Glass(Modifier.padding(horizontal = Gutter).padding(bottom = 12.dp).fillMaxWidth().height(104.dp).clickable { shell.libraryTab = 1 }, 24.dp, Alignment.CenterStart) {
+                        Glass(Modifier.padding(horizontal = Gutter).padding(bottom = 12.dp).fillMaxWidth().height(104.dp).clickable { shell.libraryTab = 1 }, align = Alignment.CenterStart) {
                             Hearts(likes.size, Modifier.fillMaxSize())
                             Column(Modifier.padding(horizontal = 20.dp)) {
                                 Text("Liked songs", color = Ink.Glow, style = Type.big(23), maxLines = 1)
@@ -63,7 +60,7 @@ fun LibraryScreen(padding: PaddingValues) {
                         }
                     }
                     if (playlists.isEmpty()) item { Notice("Make your first playlist", "Collect songs from any source in one place. Playlists are private until you share them.", action = "New playlist") { shell.sheet = Sheet.NewPlaylist() } }
-                    else grid(playlists) { p, m -> MiniDisc(p.id, p.name, "${count(p.count, "song")}${if (p.isPublic) ", public" else ""}", p.covers, m.presses { shell.go(PlaylistRoute(p.id)) }) }
+                    else grid(playlists + null) { p, m -> if (p == null) NewPlaylist(m) else MiniDisc(p.id, p.name, "${count(p.count, "song")}${if (p.isPublic) ", public" else ""}", p.covers, m.presses { shell.go(PlaylistRoute(p.id)) }) }
                 }
                 1 -> if (likes.isEmpty()) item { Notice("Songs you like go here", "Tap the heart while something's playing to keep it.", action = "Find music") { shell.go(SearchRoute) } }
                 else {
@@ -72,7 +69,7 @@ fun LibraryScreen(padding: PaddingValues) {
                 }
                 2 -> if (albums.isEmpty()) item { Notice("No saved albums yet", "Open an album and tap the heart to keep it here.", action = "Find albums") { shell.go(SearchRoute) } }
                 else if (shell.libraryGrid) grid(albums) { a, m -> val token = "grid ${a.id}"; Card(a.title, a.artist, 0.dp, { shell.open(a, token) }, m) { JewelCase(a.art, it.travels(token.takeIf { shell.lifted == token })) } }
-                else item("rack") { Rack(albums) { a -> Spine(a.title, a.artist, a.art) { shell.open(a) } } }
+                else items(albums.size, { albums[it].id }) { i -> val a = albums[i]; Slab(a.title, a.artist, a.art, Modifier.padding(horizontal = Gutter).padding(bottom = 5.dp)) { shell.open(a) } }
                 3 -> if (artists.isEmpty()) item { Notice("No favourite artists yet", "Open an artist and tap Favourite. They'll show up here and on Home.", action = "Find artists") { shell.go(SearchRoute) } }
                 else {
                     val rows = artists.chunked(3)
@@ -97,7 +94,7 @@ fun LibraryScreen(padding: PaddingValues) {
     }
 }
 
-private fun <T : Any> LazyListScope.grid(list: List<T>, cell: @Composable (T, Modifier) -> Unit) {
+private fun <T> LazyListScope.grid(list: List<T>, cell: @Composable (T, Modifier) -> Unit) {
     val rows = list.chunked(2)
     items(rows.size) { i ->
         Row(Modifier.padding(horizontal = Gutter).padding(top = 10.dp, bottom = 10.dp), Arrangement.spacedBy(14.dp)) {
@@ -149,7 +146,7 @@ fun Storage(used: Long) {
         val part = used.toFloat() / (used + free).coerceAtLeast(1)
         Canvas(Modifier.padding(top = 14.dp).fillMaxWidth().height(22.dp)) {
             val n = 40; val w = size.width / n
-            for (i in 0 until n) drawRoundRect(if (used > 0 && i <= part * n) heat(.4f + .4f * i / n) else Ink.Faint.copy(alpha = .24f), Offset(i * w + w * .14f, 0f), Size(w * .72f, size.height), CornerRadius(w * .3f))
+            for (i in 0 until n) drawRoundRect(if (used > 0 && i <= part * n) heat(.4f + .4f * i / n) else Ink.Faint.copy(alpha = .24f), Offset(i * w + w * .14f, 0f), Size(w * .72f, size.height), CornerRadius.Zero)
         }
     }
 }
