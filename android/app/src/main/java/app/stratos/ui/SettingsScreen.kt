@@ -1,6 +1,21 @@
 package app.stratos.ui
 
 import android.content.Intent
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,7 +63,11 @@ fun SettingsScreen(padding: PaddingValues) {
     Page("Settings", padding) {
         item { Text("Settings", Modifier.padding(horizontal = Gutter).semantics { heading() }, style = Type.Page) }
         item {
-            SectionTitle("Account", first = true)
+            SectionTitle("Faceplate", first = true)
+            Row(Modifier.padding(horizontal = Gutter), Arrangement.spacedBy(10.dp)) { Skins.forEach { skin -> Plate(skin, skin.id == Ink.skin.id, Modifier.weight(1f)) { prefs.update { it.copy(skin = skin.id) } } } }
+        }
+        item {
+            SectionTitle("Account")
             if (session == null) SettingRow("Sign in or create an account", "Sync your library, share playlists and follow friends") { shell.go(AuthRoute(true)) }
             else {
                 SettingRow("Sync now", if (syncing) "Syncing" else "Signed in as @${session.handle}") { shell.act("Your library is up to date") { shell.cloud.sync() } }
@@ -95,9 +114,38 @@ fun SettingsScreen(padding: PaddingValues) {
     }
 }
 
+/** A small model of the app wearing [skin]. */
+@Composable
+private fun Plate(skin: Skin, on: Boolean, modifier: Modifier, onClick: () -> Unit) = Column(
+    modifier.selectable(on, role = Role.RadioButton, onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally,
+) {
+    Canvas(Modifier.fillMaxWidth().aspectRatio(.66f)) {
+        val r = 9.dp.toPx(); val pad = size.width * .1f; val w = size.width - pad * 2
+        shadow(Rect(Offset.Zero, size), r, 5.dp.toPx(), 3.dp.toPx(), .35f)
+        drawRoundRect(Brush.verticalGradient(listOf(skin.top, skin.bottom)), cornerRadius = CornerRadius(r))
+        drawRoundRect(Color.White.copy(alpha = if (skin.light) .9f else .28f), Offset(.5f, .5f), Size(size.width - 1, size.height - 1), CornerRadius(r), Stroke(1.dp.toPx()))
+        val glass = size.height * .42f
+        drawRoundRect(skin.glass, Offset(pad, pad), Size(w, glass), CornerRadius(4.dp.toPx()))
+        val bars = 7; val each = (w - pad) / bars
+        listOf(.45f, .8f, .6f, .95f, .5f, .7f, .35f).forEachIndexed { i, v ->
+            val high = glass * .74f * v
+            drawRect(Brush.verticalGradient(skin.spectrum.reversed(), pad + glass * .87f - high, pad + glass * .87f), Offset(pad * 1.5f + i * each, pad + glass * .87f - high), Size(each * .68f, high))
+        }
+        val c = Offset(size.width / 2, size.height * .73f); val wheel = size.width * .29f
+        drawCircle(Color.Black.copy(alpha = .5f), wheel * 1.05f, c + Offset(0f, 1.dp.toPx()))
+        drawCircle(Brush.sweepGradient(listOf(skin.keyBottom, skin.keyTop, skin.keyBottom, skin.keyTop, skin.keyBottom), c), wheel, c)
+        drawCircle(if (skin.light) Color(0xFF1C1E1F) else lerp(skin.keyBottom, Color.Black, .5f), wheel * .5f, c)
+        drawCircle(skin.needle, wheel * .1f, c - Offset(0f, wheel * .75f))
+    }
+    Row(Modifier.padding(top = 9.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+        Canvas(Modifier.size(8.dp)) { lamp(center, if (on) 1f else 0f) }
+        Text(skin.name, color = if (on) Ink.Text else Ink.Soft, style = Type.Small, maxLines = 1)
+    }
+}
+
 @Composable
 private fun Confirm(title: String, body: String, confirm: String, onClose: () -> Unit, onDone: () -> Unit) = AlertDialog(
-    onDismissRequest = onClose, containerColor = Ink.Raised, title = { Text(title, style = Type.Section) }, text = { Text(body, color = Ink.Soft, style = Type.Body) },
+    onDismissRequest = onClose, containerColor = Ink.Body, title = { Text(title, style = Type.Section) }, text = { Text(body, color = Ink.Soft, style = Type.Body) },
     confirmButton = { Action(confirm) { onClose(); onDone() } }, dismissButton = { Action("Cancel", primary = false, onClick = onClose) },
 )
 

@@ -44,6 +44,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -84,12 +86,12 @@ class MainActivity : ComponentActivity() {
     companion object { const val OPEN_PLAYER = "open_player" }
 }
 
-private data class Tab(val label: String, val route: Any, val icon: Int, val filled: Int)
+private data class Tab(val label: String, val route: Any, val icon: Int)
 private val tabs = listOf(
-    Tab("Home", HomeRoute, R.drawable.ic_home, R.drawable.ic_home_fill),
-    Tab("Search", SearchRoute, R.drawable.ic_search, R.drawable.ic_search),
-    Tab("Library", LibraryRoute, R.drawable.ic_library_music, R.drawable.ic_library_music_fill),
-    Tab("Profile", ProfileRoute, R.drawable.ic_person, R.drawable.ic_person_fill),
+    Tab("Home", HomeRoute, R.drawable.ic_home),
+    Tab("Search", SearchRoute, R.drawable.ic_search),
+    Tab("Library", LibraryRoute, R.drawable.ic_library_music),
+    Tab("Profile", ProfileRoute, R.drawable.ic_person),
 )
 
 @Composable
@@ -123,16 +125,17 @@ private fun App(incoming: MutableStateFlow<Intent?>) {
     }
 
     CompositionLocalProvider(LocalShell provides shell) {
-        Box(Modifier.fillMaxSize().background(Ink.Black)) {
+        Box(Modifier.fillMaxSize().body()) {
             val insets = WindowInsets.safeDrawing.asPaddingValues()
             val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
             Column(Modifier.fillMaxSize().consumeWindowInsets(WindowInsets.safeDrawing)) {
-                Screens(shell, PaddingValues(top = insets.calculateTopPadding()), Modifier.weight(1f))
-                // Typing needs the room, so the strip and tabs step aside for the keyboard.
+                Strip(Modifier.padding(top = insets.calculateTopPadding()))
+                Screens(shell, PaddingValues(), Modifier.weight(1f).clipToBounds())
+                // Typing needs the room, so the controls step aside for the keyboard.
                 if (typing) Box(Modifier.padding(bottom = insets.calculateBottomPadding()))
-                else Column(Modifier.padding(bottom = insets.calculateBottomPadding())) { MiniPlayer(); NavBar(shell) }
+                else Column(Modifier.padding(bottom = insets.calculateBottomPadding())) { Controls(shell) }
             }
-            AnimatedVisibility(shell.playerOpen, enter = slideInVertically(tween(260)) { it }, exit = slideOutVertically(tween(220)) { it }) { PlayerScreen() }
+            AnimatedVisibility(shell.playerOpen, enter = slideInVertically(tween(300)) { -it }, exit = slideOutVertically(tween(240)) { -it }) { DeckScreen() }
             Sheets()
             Messages(Modifier.align(Alignment.BottomCenter))
         }
@@ -160,34 +163,21 @@ private fun Screens(shell: Shell, padding: PaddingValues, modifier: Modifier) = 
 }
 
 @Composable
-private fun NavBar(shell: Shell) {
+private fun Controls(shell: Shell) {
     val entry by shell.nav.currentBackStackEntryAsState()
     // A page opened from a tab keeps that tab lit, so look for the tab underneath it.
     val current = remember(entry) { tabRoutes.indexOfLast { runCatching { shell.nav.getBackStackEntry(it) }.isSuccess }.coerceAtLeast(0) }
-    Row(Modifier.fillMaxWidth().background(Ink.Black)) {
-        tabs.forEachIndexed { i, tab ->
-            val on = i == current
-            Column(
-                Modifier.weight(1f).selectable(on, role = Role.Tab) {
-                    if (on) shell.nav.popBackStack(tab.route, false) else shell.openTab(tab.route)
-                }.heightIn(min = 60.dp).padding(top = 9.dp, bottom = 7.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Glyph(if (on) tab.filled else tab.icon, tint = if (on) Ink.White else Ink.Soft, size = 25.dp)
-                Text(tab.label, Modifier.padding(top = 3.dp), if (on) Ink.White else Ink.Soft, style = Type.Nav)
-            }
-        }
-    }
+    Dock(current, tabs.map { it.label to it.icon }) { i -> if (i == current) shell.nav.popBackStack(tabs[i].route, false) else shell.openTab(tabs[i].route) }
 }
 
 @Composable
 private fun Messages(modifier: Modifier) {
     var message by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { StratosApp.graph.messages.collectLatest { message = it; delay(3200); message = null } }
-    AnimatedVisibility(message != null, modifier.navigationBarsPadding().padding(bottom = 134.dp, start = Gutter, end = Gutter), enter = fadeIn(), exit = fadeOut()) {
+    AnimatedVisibility(message != null, modifier.navigationBarsPadding().padding(bottom = 108.dp, start = Gutter, end = Gutter), enter = fadeIn(), exit = fadeOut()) {
         // Keeps the text in place while it fades out.
         var shown by remember { mutableStateOf("") }
         message?.let { shown = it }
-        Text(shown, Modifier.fillMaxWidth().background(Ink.White).padding(16.dp).semantics { liveRegion = LiveRegionMode.Polite }, Ink.Black, style = Type.Row)
+        Text(shown, Modifier.fillMaxWidth().background(Ink.Text, RoundedCornerShape(8.dp)).padding(16.dp).semantics { liveRegion = LiveRegionMode.Polite }, Ink.Body, style = Type.Row)
     }
 }

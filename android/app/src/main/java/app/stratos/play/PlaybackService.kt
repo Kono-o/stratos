@@ -1,6 +1,7 @@
 package app.stratos.play
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.annotation.OptIn
@@ -14,7 +15,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -68,7 +72,13 @@ class PlaybackService : MediaSessionService() {
             val id = spec.uri.takeIf { it.scheme == "stratos" }?.lastPathSegment
             if (id == null) spec else spec.withUri(runBlocking { address(id) }.toUri())
         }
-        val player = ExoPlayer.Builder(this)
+        val rack = Rack()
+        scope.launch { graph.prefs.settings.collect { rack.set(it.eqOn, it.eq) } }
+        val renderers = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
+                DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(rack)).build()
+        }
+        val player = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(source))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true)
@@ -81,7 +91,7 @@ class PlaybackService : MediaSessionService() {
                 listening = Listening(item?.mediaId)
                 persist(player)
             }
-            override fun onIsPlayingChanged(playing: Boolean) { if (!playing) { persist(player); record(listening) } }
+            override fun onIsPlayingChanged(playing: Boolean) { Scope.running(playing); if (!playing) { persist(player); record(listening) } }
         })
         listening = Listening(player.currentMediaItem?.mediaId)
         scope.launch {
@@ -165,6 +175,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         record(listening)
+        Scope.running(false)
         session?.run { persist(player); player.release(); release() }
         session = null
         scope.cancel()

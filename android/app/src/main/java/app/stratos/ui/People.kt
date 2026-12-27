@@ -17,7 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
+import androidx.compose.material3.Icon
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,6 +30,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -42,14 +50,14 @@ import androidx.compose.ui.unit.dp
 import app.stratos.R
 import app.stratos.source.attempt
 import java.time.LocalDate
-import java.time.format.TextStyle
 import java.util.Locale
+import kotlin.math.min
 
 @Composable
 fun ProfileScreen(padding: PaddingValues) {
     val shell = LocalShell.current
     val session = shell.cloud.session.watch(shell.cloud.session.value)
-    val week = remember { shell.library.week() }.watch(List(7) { 0L })
+    val rhythm = remember { shell.library.rhythm() }.watch(List(16) { LongArray(12) })
     val top = remember { shell.library.mostPlayed(30, 5) }.watch(emptyList())
     val public = shell.library.playlists.watch(emptyList()).filter { it.isPublic }
     val now = shell.player.now.watch(shell.player.now.value)
@@ -59,7 +67,7 @@ fun ProfileScreen(padding: PaddingValues) {
     LazyColumn(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()), contentPadding = PaddingValues(bottom = padding.calculateBottomPadding() + 24.dp)) {
         item("head") {
             if (session == null) {
-                PageTitle("Profile") { IconButton(R.drawable.ic_settings, "Settings") { shell.go(SettingsRoute) } }
+                PageTitle("Profile") { IconKey(R.drawable.ic_settings, "Settings") { shell.go(SettingsRoute) } }
                 Column(Modifier.padding(horizontal = Gutter)) {
                     Text("Sign in to keep your library on every phone, share playlists, and follow friends. Listening works without an account.", color = Ink.Soft, style = Type.Body)
                     Row(Modifier.padding(top = 18.dp), Arrangement.spacedBy(10.dp)) {
@@ -68,20 +76,20 @@ fun ProfileScreen(padding: PaddingValues) {
                     }
                 }
             } else {
-                Row(Modifier.fillMaxWidth().padding(start = Gutter, end = 8.dp, top = 12.dp)) {
-                    Initial(session.name, Modifier.size(96.dp), big = true)
+                Row(Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter - 2.dp, top = 12.dp), Arrangement.spacedBy(8.dp)) {
+                    Initial(session.name, Modifier.size(112.dp), big = true)
                     Spacer(Modifier.weight(1f))
                     if (shell.cloud.available) ShareProfile(session.handle)
-                    IconButton(R.drawable.ic_settings, "Settings") { shell.go(SettingsRoute) }
+                    IconKey(R.drawable.ic_settings, "Settings") { shell.go(SettingsRoute) }
                 }
                 Who(session.name, session.handle, session.bio)
                 Figures(session.followers, session.following, public.size, session.handle)
                 Action("Edit profile", Modifier.padding(horizontal = Gutter).fillMaxWidth(), primary = false) { editing = true }
             }
         }
-        item("week") {
-            SectionTitle("Your week")
-            Week(week)
+        item("rhythm") {
+            SectionTitle("When you listen")
+            Rhythm(rhythm)
         }
         if (top.isNotEmpty()) {
             item { SectionTitle("On repeat this month") }
@@ -90,7 +98,7 @@ fun ProfileScreen(padding: PaddingValues) {
         if (session != null) item("public") {
             SectionTitle("Public playlists")
             if (public.isEmpty()) Text("Playlists are private by default. Edit one to share it here.", Modifier.padding(horizontal = Gutter), Ink.Soft, style = Type.Body)
-            else Shelf(public, { it.id }) { p -> Card(p.name, count(p.count, "song"), 148.dp, { shell.go(PlaylistRoute(p.id)) }) { Covers(p.covers, it) } }
+            else Shelf(public, { it.id }) { p -> MiniDisc(p.id, p.name, count(p.count, "song"), p.covers, Modifier.width(150.dp).clickable { shell.go(PlaylistRoute(p.id)) }) }
         }
     }
     if (editing && session != null) EditProfile(session.name, session.bio) { editing = false }
@@ -99,7 +107,7 @@ fun ProfileScreen(padding: PaddingValues) {
 @Composable
 private fun ShareProfile(handle: String) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    IconButton(R.drawable.ic_share, "Share your handle") {
+    IconKey(R.drawable.ic_share, "Share your handle") {
         val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, "I'm @$handle on Stratos\n${app.stratos.BuildConfig.SITE_URL}")
         context.startActivity(android.content.Intent.createChooser(send, null))
     }
@@ -118,29 +126,42 @@ private fun Figures(followers: Int, following: Int, playlists: Int, handle: Stri
     Row(Modifier.fillMaxWidth().padding(horizontal = Gutter, vertical = 18.dp)) {
         listOf(Triple(followers, if (followers == 1) "Follower" else "Followers", "followers"), Triple(following, "Following", "following"), Triple(playlists, if (playlists == 1) "Playlist" else "Playlists", null)).forEach { (n, label, kind) ->
             Column(Modifier.weight(1f).then(if (kind != null) Modifier.clickable { shell.go(PeopleRoute(handle, kind)) } else Modifier).padding(vertical = 4.dp)) {
-                Text("%,d".format(n), style = Type.Section)
+                Text("%,d".format(n), style = Type.dots(30))
                 Text(label, color = Ink.Soft, style = Type.Small)
             }
         }
     }
 }
 
-/** Seven days of listening, today on the right. */
+/** Sixteen days across, the hours of each day down. The heavier the mark, the longer you listened. */
 @Composable
-private fun Week(days: List<Long>) {
-    val most = days.max().coerceAtLeast(1)
+private fun Rhythm(days: List<LongArray>) {
     val today = LocalDate.now()
-    Column(Modifier.fillMaxWidth().padding(horizontal = Gutter)) {
-        val total = days.sum()
-        Text(if (total < 60_000) "Your listening time will build up here." else "${span(total)} of listening", color = Ink.Soft, style = Type.Body)
-        Row(Modifier.fillMaxWidth().padding(top = 16.dp).height(112.dp), Arrangement.spacedBy(8.dp), Alignment.Bottom) {
-            days.forEachIndexed { i, ms ->
-                val day = today.minusDays((6 - i).toLong())
-                val label = day.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
-                Column(Modifier.weight(1f).semantics(true) { contentDescription = "$label, ${span(ms)}" }, horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(Modifier.fillMaxWidth().height((3 + 84 * ms / most).toInt().dp).background(if (ms == 0L) Ink.Line else if (i == 6) Ink.White else Ink.Faint))
-                    Text(label, Modifier.padding(top = 8.dp), if (i == 6) Ink.White else Ink.Soft, style = Type.Nav, maxLines = 1)
+    val total = days.sumOf { it.sum() }
+    val measure = androidx.compose.ui.text.rememberTextMeasurer()
+    val month = java.time.format.DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())
+    Column(Modifier.fillMaxWidth().padding(horizontal = Gutter).well(12.dp, lerp(Ink.skin.top, Color.White, if (Ink.skin.light) .22f else .02f)).padding(horizontal = 12.dp, vertical = 14.dp)) {
+        Canvas(Modifier.fillMaxWidth().aspectRatio(1.27f).semantics { contentDescription = "Listening over the last 16 days, ${span(total)} in total" }) {
+            val ink = Ink.Text
+            val gutter = 24.dp.toPx(); val head = 24.dp.toPx()
+            val cell = min((size.width - gutter) / 16, (size.height - head) / 12)
+            fun label(text: String, x: Float, y: Float, centre: Boolean) { val t = measure.measure(text, Type.Figure); drawText(t, ink, Offset(if (centre) (x - t.size.width / 2).coerceIn(0f, size.width - t.size.width) else x, y - t.size.height / 2)) }
+            drawRect(Ink.Needle, Offset(gutter + 15 * cell, head - cell * .1f), Size(cell, cell * 12.2f))
+            listOf(0, 5, 10).forEach { c -> label(today.minusDays((15 - c).toLong()).format(month), gutter + (c + .5f) * cell, 7.dp.toPx(), true) }
+            label("Today", gutter + 15.5f * cell, 7.dp.toPx(), true)
+            for (r in 0 until 12) {
+                if (r % 3 == 0) label("%02d".format(r * 2), 0f, head + (r + .5f) * cell, false)
+                for (c in 0 until 16) {
+                    val minutes = days[c][r] / 60_000f
+                    mark(if (minutes < .5f) 0 else if (minutes < 10) 1 else if (minutes < 30) 2 else 3, Offset(gutter + c * cell, head + r * cell), cell, ink)
                 }
+            }
+        }
+        Text(if (total < 60_000) "Fills in as you listen" else "${span(total)} in 16 days", Modifier.padding(top = 12.dp), style = Type.Mono)
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            listOf("Under 10 min" to 1, "10 to 30" to 2, "Over 30" to 3).forEach { (text, kind) ->
+                Canvas(Modifier.size(15.dp)) { mark(kind, Offset.Zero, size.width, Ink.Text) }
+                Text(text, Modifier.padding(end = 6.dp), Ink.Soft, style = Type.Figure)
             }
         }
     }
@@ -155,12 +176,12 @@ fun PersonScreen(handle: String, padding: PaddingValues) {
     val session = shell.cloud.session.watch(null)
     var menu by remember { mutableStateOf(false) }
     var reporting by remember { mutableStateOf(false) }
-    Page(person?.name.orEmpty(), padding, { if (session != null && person?.isMe == false) IconButton(R.drawable.ic_more_vert, "More options") { menu = true } }) {
+    Page(person?.name.orEmpty(), padding, { if (session != null && person?.isMe == false) IconKey(R.drawable.ic_more_vert, "More options", size = 42.dp) { menu = true } }) {
         if (load is Load.Busy) item { RowPlaceholders(4) }
         if (load is Load.Failed) item { Notice("Profile unavailable", load.message, action = "Try again") { shell.reload(key) } }
         if (person == null) return@Page
         item("head") {
-            Initial(person.name, Modifier.padding(start = Gutter).size(96.dp), big = true)
+            Initial(person.name, Modifier.padding(start = Gutter).size(112.dp), big = true)
             Who(person.name, person.handle, person.bio)
             Figures(person.followers, person.following, person.playlists.size, person.handle)
             if (!person.isMe) Action(if (person.isFollowed) "Following" else "Follow", Modifier.padding(horizontal = Gutter).fillMaxWidth(), if (person.isFollowed) R.drawable.ic_check else null, !person.isFollowed) {
@@ -172,9 +193,12 @@ fun PersonScreen(handle: String, padding: PaddingValues) {
             SectionTitle("Playlists")
             if (person.playlists.isEmpty()) Text("${person.name} hasn't shared any playlists.", Modifier.padding(horizontal = Gutter), Ink.Soft, style = Type.Body)
         }
-        items(person.playlists.size, { person.playlists[it].id }) { i ->
-            val p = person.playlists[i]
-            ListRow(p.name, count(p.count, "song"), null, { shell.go(SharedRoute(p.id)) }) { Covers(p.covers.take(4), it) }
+        val pairs = person.playlists.chunked(2)
+        items(pairs.size, { pairs[it].first().id }) { i ->
+            Row(Modifier.padding(horizontal = Gutter).padding(bottom = 16.dp), Arrangement.spacedBy(14.dp)) {
+                pairs[i].forEach { p -> MiniDisc(p.id, p.name, count(p.count, "song"), p.covers.take(4), Modifier.weight(1f).clickable { shell.go(SharedRoute(p.id)) }) }
+                if (pairs[i].size == 1) Spacer(Modifier.weight(1f))
+            }
         }
     }
     if (menu && person != null) Bottom({ menu = false }) {
@@ -243,7 +267,7 @@ fun AuthScreen(create: Boolean, padding: PaddingValues) {
     Page("", padding) {
         item {
             Column(Modifier.padding(horizontal = Gutter).imePadding(), Arrangement.spacedBy(10.dp)) {
-                Image(painterResource(R.drawable.wordmark), "Stratos", Modifier.height(40.dp))
+                Icon(painterResource(R.drawable.wordmark), "Stratos", Modifier.height(34.dp), Ink.Text)
                 Text(if (creating) "Create your account" else "Welcome back", Modifier.padding(top = 22.dp, bottom = 8.dp).semantics { heading() }, style = Type.Title)
                 if (creating) {
                     Field(name, { name = it.take(50) }, "Name", keyboard = KeyboardOptions(KeyboardCapitalization.Words, imeAction = ImeAction.Next))
@@ -264,12 +288,12 @@ fun AuthScreen(create: Boolean, padding: PaddingValues) {
 fun Prompt(title: String, hint: String, confirm: String, onClose: () -> Unit, password: Boolean = false, body: String? = null, onDone: (String) -> Unit) {
     var value by remember { mutableStateOf("") }
     AlertDialog(
-        onDismissRequest = onClose, containerColor = Ink.Raised,
+        onDismissRequest = onClose, containerColor = Ink.Body,
         title = { Text(title, style = Type.Section) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 if (body != null) Text(body, color = Ink.Soft, style = Type.Body)
-                androidx.compose.runtime.CompositionLocalProvider(FieldFill provides Ink.Black) { Field(value, { value = it }, hint, transform = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None, keyboard = if (password) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default) }
+                Field(value, { value = it }, hint, transform = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None, keyboard = if (password) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default)
             }
         },
         confirmButton = { Action(confirm, enabled = value.isNotBlank()) { onClose(); onDone(value.trim()) } },

@@ -87,7 +87,8 @@ object Audius {
 
 /** Creative Commons and public-domain releases may be copied. Anything else needs a specific grant. */
 fun isOpenLicence(licence: String?): Boolean {
-    val text = licence?.lowercase() ?: return false
-    return "creativecommons.org/" in text || "creative commons" in text || "public domain" in text ||
-        Regex("""\bcc[ -](by|0)\b|\bcc0\b""").containsMatchIn(text)
+    val text = licence?.trim()?.lowercase() ?: return false
+    // An address counts only if it really is Creative Commons' own.
+    if ("://" in text) return Regex("""^https?://(www\.)?creativecommons\.org/(licenses|publicdomain)/.+""").matches(text)
+    return "creative commons" in text || "public domain" in text || Regex("""\bcc[ -](by|0)\b|\bcc0\b""").containsMatchIn(text)
 }

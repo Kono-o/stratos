@@ -30,6 +30,8 @@ data class PlayerState(
     val sleepAt: Long? = null,
 )
 
+const val TAPE = 120
+
 /** The app's side of the playback session. The queue here mirrors the player's, item for item. */
 class PlayerController(private val context: Context, private val scope: CoroutineScope, private val library: Library, prefs: Prefs, private val notify: (String) -> Unit) {
     private var controller: MediaController? = null
@@ -56,11 +58,28 @@ class PlayerController(private val context: Context, private val scope: Coroutin
         }, MoreExecutors.directExecutor())
         scope.launch(Dispatchers.Main) {
             while (true) {
-                controller?.let { if (it.mediaItemCount > 0) positionState.value = it.currentPosition.coerceAtLeast(0) }
+                controller?.let { if (it.mediaItemCount > 0) { positionState.value = it.currentPosition.coerceAtLeast(0); if (it.isPlaying) trace() } }
                 state.value.sleepAt?.let { if (System.currentTimeMillis() >= it) { controller?.pause(); setSleep(null) } }
                 delay(250)
             }
         }
+    }
+
+    /** Loudness along the current track, filled in as it's heard. Zero means not heard yet. */
+    val tape = MutableStateFlow(FloatArray(TAPE))
+    private val tapes = object : LinkedHashMap<String, FloatArray>(16, .75f, true) { override fun removeEldestEntry(e: Map.Entry<String, FloatArray>) = size > 40 }
+    private val heard = FloatArray(Scope.BANDS)
+    private fun trace() {
+        val now = state.value
+        val id = now.track?.id ?: return
+        val level = Scope.read(heard)
+        if (now.durationMs <= 0) return
+        val old = tapes[id] ?: FloatArray(TAPE)
+        val i = (positionState.value * TAPE / now.durationMs).toInt().coerceIn(0, TAPE - 1)
+        if (level <= old[i] && tape.value === old) return
+        // A fresh copy, so anything drawing it knows it changed.
+        tapes[id] = old.copyOf().also { it[i] = maxOf(it[i], level, .04f) }
+        tape.value = tapes.getValue(id)
     }
 
     private fun session(action: (MediaController) -> Unit) {
@@ -69,7 +88,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = read(player)
-        override fun onMediaItemTransition(item: MediaItem?, reason: Int) { positionState.value = 0 }
+        override fun onMediaItemTransition(item: MediaItem?, reason: Int) { positionState.value = 0; tape.value = tapes[item?.mediaId] ?: FloatArray(TAPE) }
         override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying) failures = 0 }
         override fun onPlayerError(error: PlaybackException) {
             val c = controller ?: return

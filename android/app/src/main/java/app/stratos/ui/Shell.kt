@@ -56,7 +56,7 @@ sealed interface Sheet {
 /** The bottom tabs, in order. */
 val tabRoutes = listOf(HomeRoute, SearchRoute, LibraryRoute, ProfileRoute)
 
-enum class Panel { None, Lyrics, Queue }
+enum class Panel { None, Lyrics, Queue, Eq }
 
 /** State that outlives any one screen: what's open, what was loaded, and the current search. */
 class Shell(val graph: Graph, val nav: NavHostController, val scope: CoroutineScope, private val pickFiles: () -> Unit) {

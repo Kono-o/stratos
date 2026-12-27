@@ -1,6 +1,14 @@
 package app.stratos.ui
 
 import android.content.Intent
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,8 +52,8 @@ fun Page(title: String, padding: PaddingValues, actions: @Composable RowScope.()
     val list = rememberLazyListState()
     val scrolled by remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }
     Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
-        Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 8.dp).height(52.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(R.drawable.ic_arrow_back, "Back") { shell.nav.popBackStack() }
+        Row(Modifier.fillMaxWidth().padding(horizontal = Gutter - 4.dp).height(56.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            IconKey(R.drawable.ic_arrow_back, "Back", size = 42.dp) { shell.nav.popBackStack() }
             Text(if (scrolled) title else "", Modifier.weight(1f).padding(horizontal = 6.dp), style = Type.Tile, maxLines = 1, overflow = TextOverflow.Ellipsis)
             actions()
         }
@@ -54,14 +62,25 @@ fun Page(title: String, padding: PaddingValues, actions: @Composable RowScope.()
 }
 
 @Composable
-private fun Header(title: String, detail: String, cover: @Composable (Modifier) -> Unit, by: String? = null, onBy: (() -> Unit)? = null, note: String? = null) =
+private fun Header(title: String, detail: String, by: String? = null, onBy: (() -> Unit)? = null, note: String? = null, showTitle: Boolean = true, cover: @Composable () -> Unit) =
     Column(Modifier.fillMaxWidth().padding(horizontal = Gutter)) {
-        cover(Modifier.padding(top = 4.dp).size(236.dp))
-        Text(title, Modifier.padding(top = 20.dp).semantics { heading() }, style = Type.Title, maxLines = 3, overflow = TextOverflow.Ellipsis)
-        if (by != null) Text(by, Modifier.then(if (onBy != null) Modifier.clickable(onClick = onBy) else Modifier).padding(vertical = 6.dp), style = Type.Row)
+        Box(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 18.dp)) { cover() }
+        if (showTitle) Text(title, Modifier.semantics { heading() }, style = Type.Title, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        if (by != null) Text(by, Modifier.then(if (onBy != null) Modifier.clickable(onClick = onBy) else Modifier).padding(vertical = 5.dp), style = Type.Row)
         Text(detail, color = Ink.Soft, style = Type.Small)
         if (!note.isNullOrBlank()) Text(note, Modifier.padding(top = 10.dp), Ink.Soft, style = Type.Body)
     }
+
+/** The case with its disc sliding out of the side. The disc turns while this album plays. */
+@Composable
+private fun OpenCase(art: String?, playing: Boolean) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val case = minOf(maxWidth * .68f, 270.dp); val high = case / 1.09f
+    val out = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { out.animateTo(1f, spring(.72f, 120f)) }
+    val meter = rememberMeter(playing)
+    Disc(art, Modifier.padding(top = high * .035f).offset { IntOffset(((case - high * .93f) * .6f + (maxWidth - case) * out.value * 1.02f + (case - high * .93f) * .4f * out.value).roundToPx(), 0) }.size(high * .93f)) { meter.frame; meter.time * 120f }
+    JewelCase(art, Modifier.width(case))
+}
 
 /** The same row of controls on every album and playlist: keep on the left, play on the right. */
 @Composable
@@ -69,17 +88,12 @@ private fun Controls(tracks: List<Track>, left: @Composable RowScope.() -> Unit)
     val shell = LocalShell.current
     val now = shell.player.now.watch(shell.player.now.value)
     val here = now.track != null && tracks.any { it.id == now.track.id } && shell.player.queue.value.firstOrNull()?.id == tracks.firstOrNull()?.id
-    Row(Modifier.fillMaxWidth().padding(start = Gutter - 12.dp, end = Gutter, top = 14.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(start = Gutter - 2.dp, end = Gutter - 2.dp, top = 16.dp, bottom = 14.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         left()
         Spacer(Modifier.weight(1f))
-        IconButton(R.drawable.ic_shuffle, "Shuffle", enabled = tracks.isNotEmpty()) { shell.player.play(tracks, shuffle = true) }
+        IconKey(R.drawable.ic_shuffle, "Shuffle", size = 52.dp, enabled = tracks.isNotEmpty()) { shell.player.play(tracks, shuffle = true) }
         val playing = here && now.playing
-        Box(
-            Modifier.padding(start = 8.dp).size(56.dp).background(if (playing) Ink.Signal else if (tracks.isEmpty()) Ink.Line else Ink.White)
-                .clickable(tracks.isNotEmpty()) { if (here) shell.player.toggle() else shell.player.play(tracks) }
-                .semantics { contentDescription = if (playing) "Pause" else "Play all" },
-            Alignment.Center,
-        ) { Glyph(if (playing) R.drawable.ic_pause else R.drawable.ic_play_arrow, tint = Ink.Black, size = 30.dp) }
+        IconKey(if (playing) R.drawable.ic_pause else R.drawable.ic_play_arrow, if (playing) "Pause" else "Play all", Modifier.size(76.dp, 52.dp), glyph = 28.dp, finish = Finish.Dark, enabled = tracks.isNotEmpty()) { if (here) shell.player.toggle() else shell.player.play(tracks) }
     }
 }
 
@@ -88,7 +102,7 @@ private fun LazyListScope.status(load: Load<*>, shell: Shell, key: String) {
     if (load is Load.Failed) item { Notice("Couldn't load this", load.message, action = "Try again") { shell.reload(key) } }
 }
 
-private fun summary(tracks: List<Track>) = "${count(tracks.size, "song")} · ${span(tracks.sumOf { it.durationMs })}"
+private fun summary(tracks: List<Track>) = count(tracks.size, "song") + if (tracks.isEmpty()) "" else ", ${span(tracks.sumOf { it.durationMs })}"
 
 @Composable
 fun AlbumScreen(id: String, padding: PaddingValues) {
@@ -104,16 +118,15 @@ fun AlbumScreen(id: String, padding: PaddingValues) {
         status(load, shell, key)
         if (album == null) return@Page
         item("header") {
-            Header(
-                album.title, listOfNotNull(if (album.isPlaylist) "Playlist" else "Album", album.year, summary(tracks)).joinToString(" · "),
-                { Art(album.art, it) }, album.artist, album.artistId?.let { a -> { shell.go(ArtistRoute(a)) } },
-            )
+            Header(album.title, listOfNotNull(album.year, summary(tracks)).joinToString(", "), album.artist, album.artistId?.let { a -> { shell.go(ArtistRoute(a)) } }) {
+                OpenCase(album.art, now.playing && tracks.any { it.id == now.track?.id })
+            }
             Controls(tracks) {
-                IconButton(if (saved) R.drawable.ic_favorite_fill else R.drawable.ic_favorite, if (saved) "Remove from library" else "Add to library") {
+                IconKey(if (saved) R.drawable.ic_favorite_fill else R.drawable.ic_favorite, if (saved) "Remove from library" else "Add to library", lamp = saved, size = 52.dp) {
                     shell.act(if (saved) "Removed from your library" else "Added to your library") { shell.library.setSaved(album, !saved) }
                 }
                 SaveAll(tracks, states.filterValues { it.state == "done" }.keys)
-                IconButton(R.drawable.ic_playlist_add, "Add all to a playlist") { shell.sheet = Sheet.AddTo(tracks) }
+                IconKey(R.drawable.ic_playlist_add, "Add all to a playlist", size = 52.dp) { shell.sheet = Sheet.AddTo(tracks) }
             }
         }
         if (tracks.isEmpty()) item { Notice("Nothing to play", "The source has no playable songs for this release.") }
@@ -125,7 +138,7 @@ fun AlbumScreen(id: String, padding: PaddingValues) {
                 detail = if (own && !album.isPlaylist) album.artist else null, onMore = { shell.sheet = Sheet.TrackMenu(t) },
             ) { shell.player.play(tracks, i) }
         }
-        item("credit") { Text(listOfNotNull("From ${sourceLabel(id)}", (album.licence ?: tracks.firstOrNull()?.licence)?.let(::licenceName)).joinToString(" · "), Modifier.padding(Gutter), Ink.Faint, style = Type.Small) }
+        item("credit") { Text(listOfNotNull("From ${sourceLabel(id)}", (album.licence ?: tracks.firstOrNull()?.licence)?.let(::licenceName)).joinToString(", "), Modifier.padding(Gutter), Ink.Faint, style = Type.Small) }
     }
 }
 
@@ -135,7 +148,7 @@ private fun SaveAll(tracks: List<Track>, done: Set<String>) {
     val allowed = tracks.filter { it.canSave && !it.isLocal }
     if (allowed.isEmpty()) return
     val all = allowed.all { it.id in done }
-    IconButton(if (all) R.drawable.ic_download_done else R.drawable.ic_download, if (all) "Saved offline" else "Save offline", enabled = !all) { shell.save(tracks) }
+    IconKey(if (all) R.drawable.ic_download_done else R.drawable.ic_download, if (all) "Saved offline" else "Save offline", lamp = all, size = 52.dp) { if (!all) shell.save(tracks) }
 }
 
 fun licenceName(licence: String): String {
@@ -163,16 +176,15 @@ fun ArtistScreen(id: String, padding: PaddingValues) {
         if (page == null) return@Page
         val artist = page.artist
         item("header") {
-            Box(Modifier.fillMaxWidth().height(330.dp)) {
-                Art(artist.art ?: artist.banner, Modifier.fillMaxSize(), Monochrome)
-                Box(Modifier.fillMaxSize().background(Fade))
-                Column(Modifier.align(Alignment.BottomStart).padding(horizontal = Gutter)) {
-                    Text(artist.name, Modifier.semantics { heading() }, style = Type.Page, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (artist.followers > 0) Text(count(artist.followers, "follower"), Modifier.padding(top = 4.dp), Ink.Soft, style = Type.Small)
+            Glass(Modifier.fillMaxWidth().padding(horizontal = Gutter).height(360.dp), 14.dp) {
+                DotPicture(artist.art ?: artist.banner, 62, 60, Modifier.fillMaxSize())
+                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Brush.verticalGradient(listOf(Ink.Glass.copy(alpha = 0f), Ink.Glass.copy(alpha = .88f), Ink.Glass))).padding(start = 14.dp, end = 14.dp, top = 54.dp, bottom = 14.dp)) {
+                    Text(artist.name, Modifier.semantics { heading() }, Ink.Glow, style = Type.dots(38), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (artist.followers > 0) Text(count(artist.followers, "follower"), Modifier.padding(top = 4.dp), Ink.GlowSoft, style = Type.Mono)
                 }
             }
             Controls(page.tracks) {
-                Action(if (saved) "Favourited" else "Favourite", Modifier.padding(start = 12.dp), if (saved) R.drawable.ic_favorite_fill else R.drawable.ic_favorite, primary = false) {
+                Action(if (saved) "Favourited" else "Favourite", Modifier, if (saved) R.drawable.ic_favorite_fill else R.drawable.ic_favorite, primary = false) {
                     shell.act { shell.library.setSaved(artist, !saved) }
                 }
             }
@@ -186,7 +198,7 @@ fun ArtistScreen(id: String, padding: PaddingValues) {
         }
         if (page.albums.isNotEmpty()) item("albums") {
             SectionTitle("Albums")
-            Shelf(page.albums, { it.id }) { a -> Card(a.title, a.year, 148.dp, { shell.open(a) }) { Art(a.art, it) } }
+            Cases(page.albums) { it.year }
         }
         if (!artist.bio.isNullOrBlank()) item("bio") {
             SectionTitle("About")
@@ -207,9 +219,11 @@ fun PlaylistScreen(id: String, padding: PaddingValues) {
 
     Page(playlist.name, padding, { if (playlist.isPublic && session != null) ShareButton(id, playlist.name) }) {
         item("header") {
-            Header(playlist.name, "${if (playlist.isPublic) "Public" else "Private"} · ${summary(tracks)}", { Covers(tracks.mapNotNull { t -> t.art }.distinct().take(4), it) }, note = playlist.description)
+            Header(playlist.name, "${if (playlist.isPublic) "Public" else "Private"}, ${summary(tracks)}", note = playlist.description, showTitle = playlist.name.length > 22) {
+                MiniDisc(id, playlist.name, null, tracks.mapNotNull { t -> t.art }.distinct().take(4), Modifier.width(262.dp), big = true)
+            }
             Controls(tracks) {
-                IconButton(R.drawable.ic_edit, "Edit playlist") { shell.sheet = Sheet.EditPlaylist(id) }
+                IconKey(R.drawable.ic_edit, "Edit playlist", size = 52.dp) { shell.sheet = Sheet.EditPlaylist(id) }
                 SaveAll(tracks, states.filterValues { it.state == "done" }.keys)
             }
         }
@@ -224,7 +238,7 @@ fun PlaylistScreen(id: String, padding: PaddingValues) {
 @Composable
 private fun ShareButton(id: String, name: String) {
     val context = LocalContext.current
-    IconButton(R.drawable.ic_share, "Share playlist") {
+    IconKey(R.drawable.ic_share, "Share playlist", size = 42.dp) {
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "$name on Stratos\n${BuildConfig.SITE_URL}/playlist?id=$id")
         context.startActivity(Intent.createChooser(send, null))
     }
@@ -245,9 +259,11 @@ fun SharedScreen(id: String, padding: PaddingValues) {
         val tracks = list.tracks.filterNot { it.isLocal || it.id.startsWith("server:") }
         val hidden = list.tracks.size - tracks.size
         item("header") {
-            Header(list.name, "Playlist · ${summary(tracks)}", { Covers(list.covers.take(4), it) }, list.ownerName, { shell.go(PersonRoute(list.ownerHandle)) }, list.description)
+            Header(list.name, summary(tracks), list.ownerName, { shell.go(PersonRoute(list.ownerHandle)) }, list.description, showTitle = list.name.length > 22) {
+                MiniDisc(id, list.name, null, list.covers.take(4), Modifier.width(262.dp), big = true)
+            }
             Controls(tracks) {
-                Action("Save a copy", Modifier.padding(start = 12.dp), R.drawable.ic_playlist_add, primary = false) {
+                Action("Save a copy", Modifier, R.drawable.ic_playlist_add, primary = false) {
                     shell.act("Copied to your library") { shell.library.createPlaylist(list.name, tracks) }
                 }
             }
@@ -269,7 +285,7 @@ fun ChartScreen(genre: String, padding: PaddingValues) {
         item("title") {
             Text(title, Modifier.padding(horizontal = Gutter).semantics { heading() }, style = Type.Page)
             Text("Most played on Audius this week", Modifier.padding(horizontal = Gutter, vertical = 4.dp), Ink.Soft, style = Type.Small)
-            Controls(tracks) { IconButton(R.drawable.ic_playlist_add, "Add all to a playlist", enabled = tracks.isNotEmpty()) { shell.sheet = Sheet.AddTo(tracks) } }
+            Controls(tracks) { IconKey(R.drawable.ic_playlist_add, "Add all to a playlist", enabled = tracks.isNotEmpty(), size = 52.dp) { shell.sheet = Sheet.AddTo(tracks) } }
         }
         status(load, shell, key)
         items(tracks.size, { tracks[it].id }) { i -> TrackRow(tracks[i], number = i + 1, playing = now.track?.id == tracks[i].id, onMore = { shell.sheet = Sheet.TrackMenu(tracks[i]) }) { shell.player.play(tracks, i) } }
@@ -290,6 +306,3 @@ fun HistoryScreen(padding: PaddingValues) {
         items(tracks.size, { tracks[it].id }) { i -> TrackRow(tracks[i], playing = now.track?.id == tracks[i].id, onMore = { shell.sheet = Sheet.TrackMenu(tracks[i]) }) { shell.player.play(tracks, i) } }
     }
 }
-
-@Composable
-fun GapRow(content: @Composable RowScope.() -> Unit) = Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), content = content)

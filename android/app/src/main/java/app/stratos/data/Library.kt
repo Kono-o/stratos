@@ -45,14 +45,14 @@ class Library(private val context: Context, private val db: StratosDb, private v
     fun mostPlayed(days: Int, limit: Int): Flow<List<Track>> =
         dao.mostPlayed(System.currentTimeMillis() - days * DAY, limit).map { it.tracks() }
 
-    /** Listening time for the last seven days, oldest first. */
-    fun week(): Flow<List<Long>> {
+    /** Listening time per two-hour slot for the last [days] days, oldest day first. */
+    fun rhythm(days: Int = 16): Flow<List<LongArray>> {
         val now = System.currentTimeMillis()
         val zone = TimeZone.getDefault().getOffset(now).toLong()
         val today = (now + zone) / DAY
-        return dao.daily(now - 8 * DAY, zone).map { rows ->
-            val byDay = rows.associate { it.day to it.ms }
-            (6 downTo 0).map { byDay[today - it] ?: 0L }
+        return dao.slots(now - (days + 1) * DAY, zone).map { rows ->
+            val bySlot = rows.associate { it.slot to it.ms }
+            (days - 1 downTo 0).map { back -> LongArray(12) { bySlot[(today - back) * 12 + it] ?: 0L } }
         }
     }
 

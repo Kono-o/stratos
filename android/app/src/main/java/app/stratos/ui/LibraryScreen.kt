@@ -16,6 +16,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,39 +45,39 @@ fun LibraryScreen(padding: PaddingValues) {
 
     Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
         PageTitle("Library") {
-            if (shell.libraryTab in listOf(0, 2)) IconButton(if (shell.libraryGrid) R.drawable.ic_list else R.drawable.ic_grid_view, if (shell.libraryGrid) "Show as list" else "Show as grid") { shell.libraryGrid = !shell.libraryGrid }
-            IconButton(R.drawable.ic_add, "Add music") { shell.sheet = Sheet.AddMusic }
+            if (shell.libraryTab == 2) IconKey(if (shell.libraryGrid) R.drawable.ic_list else R.drawable.ic_grid_view, if (shell.libraryGrid) "Show spines" else "Show covers") { shell.libraryGrid = !shell.libraryGrid }
+            IconKey(R.drawable.ic_add, "Add music") { shell.sheet = Sheet.AddMusic }
         }
         Tabs(listOf("Playlists", "Songs", "Albums", "Artists", "Downloads"), shell.libraryTab) { shell.libraryTab = it }
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(top = 10.dp, bottom = padding.calculateBottomPadding() + 20.dp)) {
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(top = 16.dp, bottom = padding.calculateBottomPadding() + 20.dp)) {
             when (shell.libraryTab) {
                 0 -> {
                     item("likes") {
-                        ListRow("Liked songs", count(likes.size, "song"), null, { shell.libraryTab = 1 }) {
-                            Box(it.background(Ink.White), Alignment.Center) { Glyph(R.drawable.ic_favorite_fill, tint = Ink.Black, size = 26.dp) }
+                        Glass(Modifier.padding(horizontal = Gutter).padding(bottom = 12.dp).fillMaxWidth().height(92.dp).clickable { shell.libraryTab = 1 }, 12.dp, Alignment.CenterStart) {
+                            Hearts(likes.size, Modifier.fillMaxSize())
+                            Column(Modifier.padding(horizontal = 16.dp)) {
+                                Text("Liked songs", color = Ink.Glow, style = Type.dots(27), maxLines = 1)
+                                Text(count(likes.size, "song"), Modifier.padding(top = 3.dp), Ink.GlowSoft, style = Type.Mono)
+                            }
                         }
                     }
                     if (playlists.isEmpty()) item { Notice("Make your first playlist", "Collect songs from any source in one place. Playlists are private until you share them.", action = "New playlist") { shell.sheet = Sheet.NewPlaylist() } }
-                    else if (shell.libraryGrid) grid(playlists) { p, m -> Card(p.name, count(p.count, "song"), 0.dp, { shell.go(PlaylistRoute(p.id)) }, m) { Covers(p.covers, it) } }
-                    else items(playlists.size, { playlists[it].id }) { i ->
-                        val p = playlists[i]
-                        ListRow(p.name, "${count(p.count, "song")} · ${if (p.isPublic) "Public" else "Private"}", null, { shell.go(PlaylistRoute(p.id)) }) { Covers(p.covers, it) }
-                    }
+                    else grid(playlists) { p, m -> MiniDisc(p.id, p.name, "${count(p.count, "song")}${if (p.isPublic) ", public" else ""}", p.covers, m.clickable { shell.go(PlaylistRoute(p.id)) }) }
                 }
                 1 -> if (likes.isEmpty()) item { Notice("Songs you like go here", "Tap the heart while something's playing to keep it.", action = "Find music") { shell.go(SearchRoute) } }
                 else {
-                    item("play") { PlayBar(likes, "${count(likes.size, "song")} · ${span(likes.sumOf { it.durationMs })}") }
+                    item("play") { PlayBar(likes, "${count(likes.size, "song")}, ${span(likes.sumOf { it.durationMs })}") }
                     songs(likes, now.track?.id, states, shell)
                 }
                 2 -> if (albums.isEmpty()) item { Notice("No saved albums yet", "Open an album and tap the heart to keep it here.", action = "Find albums") { shell.go(SearchRoute) } }
-                else if (shell.libraryGrid) grid(albums) { a, m -> Card(a.title, a.artist, 0.dp, { shell.open(a) }, m) { Art(a.art, it) } }
-                else items(albums.size, { albums[it].id }) { i -> val a = albums[i]; ListRow(a.title, a.artist, a.year, { shell.open(a) }) { Art(a.art, it) } }
+                else if (shell.libraryGrid) grid(albums) { a, m -> Card(a.title, a.artist, 0.dp, { shell.open(a) }, m) { JewelCase(a.art, it) } }
+                else item("rack") { Rack(albums) { a -> Spine(a.title, a.artist, a.art) { shell.open(a) } } }
                 3 -> if (artists.isEmpty()) item { Notice("No favourite artists yet", "Open an artist and tap Favourite. They'll show up here and on Home.", action = "Find artists") { shell.go(SearchRoute) } }
                 else {
                     val rows = artists.chunked(3)
                     items(rows.size, { rows[it].first().id }) { i ->
-                        Row(Modifier.padding(horizontal = Gutter).padding(top = 10.dp), Arrangement.spacedBy(10.dp)) {
-                            rows[i].forEach { a -> Portrait(a.name, a.art, Modifier.weight(1f).aspectRatio(.74f)) { shell.go(ArtistRoute(a.id)) } }
+                        Row(Modifier.padding(horizontal = Gutter).padding(bottom = 16.dp), Arrangement.spacedBy(10.dp)) {
+                            rows[i].forEach { a -> Portrait(a.name, a.art, Modifier.weight(1f), 30, 36) { shell.go(ArtistRoute(a.id)) } }
                             repeat(3 - rows[i].size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
@@ -124,7 +129,8 @@ fun PlayBar(tracks: List<Track>, detail: String) {
     val shell = LocalShell.current
     Row(Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(detail, Modifier.weight(1f), Ink.Soft, style = Type.Small)
-        IconButton(R.drawable.ic_shuffle, "Shuffle") { shell.player.play(tracks, shuffle = true) }
+        IconKey(R.drawable.ic_shuffle, "Shuffle", size = 50.dp) { shell.player.play(tracks, shuffle = true) }
+        Spacer(Modifier.width(8.dp))
         Action("Play", icon = R.drawable.ic_play_arrow) { shell.player.play(tracks) }
     }
 }
@@ -138,8 +144,27 @@ private fun Storage(used: Long) {
             Text("${megabytes(used)} on this phone", Modifier.weight(1f), style = Type.Row)
             Text("${megabytes(free)} free", color = Ink.Soft, style = Type.Small)
         }
-        Box(Modifier.padding(top = 10.dp).fillMaxWidth().height(8.dp).background(Ink.Raised)) {
-            Box(Modifier.fillMaxWidth((used.toFloat() / (used + free).coerceAtLeast(1)).coerceIn(if (used > 0) .01f else 0f, 1f)).height(8.dp).background(Ink.White))
+        // Forty lamps for the whole phone.
+        val part = used.toFloat() / (used + free).coerceAtLeast(1)
+        Glass(Modifier.padding(top = 10.dp).fillMaxWidth().height(30.dp), 7.dp) {
+            Canvas(Modifier.fillMaxSize().padding(horizontal = 9.dp, vertical = 8.dp)) {
+                val n = 40; val w = size.width / n
+                for (i in 0 until n) drawRect(if (used > 0 && i <= part * n) heat(.45f + .5f * i / n) else Ink.Glow.copy(alpha = .13f), Offset(i * w, 0f), Size(w * .7f, size.height))
+            }
         }
+    }
+}
+
+/** One small heart for each liked song, up to what fits. */
+@Composable
+private fun Hearts(n: Int, modifier: Modifier) = Canvas(modifier) {
+    val shape = listOf("0110110", "1111111", "1111111", "0111110", "0011100", "0001000")
+    val dot = 2.2.dp.toPx(); val wide = dot * 9.5f; val high = dot * 8.5f
+    val rows = (size.height / high).toInt(); val cols = (size.width * .46f / wide).toInt()
+    var left = n
+    for (c in 0 until cols) for (r in 0 until rows) {
+        val on = left-- > 0
+        val at = Offset(size.width - (c + 1) * wide - dot * 2, r * high + (size.height - rows * high) / 2 + dot)
+        shape.forEachIndexed { y, line -> line.forEachIndexed { x, bit -> if (bit == '1') drawRect(if (on) heat(.4f + .55f * (1 - c / cols.toFloat())) else Ink.Glow.copy(alpha = .08f), at + Offset(x * dot, y * dot), Size(dot * .78f, dot * .78f)) } }
     }
 }

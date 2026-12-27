@@ -70,7 +70,7 @@ data class LyricsRow(@PrimaryKey val trackId: String, val synced: String?, val p
 
 data class PlaylistSummary(val id: String, val name: String, val isPublic: Boolean, val count: Int, val updatedAt: Long)
 data class PlaylistCover(val playlistId: String, val json: String)
-data class DayTotal(val day: Long, val ms: Long)
+data class SlotTotal(val slot: Long, val ms: Long)
 
 @Dao
 interface StratosDao {
@@ -134,8 +134,8 @@ interface StratosDao {
            ON p.trackId = t.id ORDER BY p.total DESC LIMIT :limit""",
     )
     fun mostPlayed(since: Long, limit: Int): Flow<List<String>>
-    @Query("SELECT (at + :zoneMs) / 86400000 AS day, SUM(listenedMs) AS ms FROM plays WHERE at > :since GROUP BY day")
-    fun daily(since: Long, zoneMs: Long): Flow<List<DayTotal>>
+    @Query("SELECT (at + :zoneMs) / 7200000 AS slot, SUM(listenedMs) AS ms FROM plays WHERE at > :since GROUP BY slot")
+    fun slots(since: Long, zoneMs: Long): Flow<List<SlotTotal>>
     @Query("DELETE FROM plays") suspend fun clearPlays()
 
     @Query("SELECT * FROM downloads ORDER BY at DESC") fun downloads(): Flow<List<DownloadRow>>

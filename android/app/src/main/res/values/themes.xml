@@ -1,8 +1,8 @@
 <resources>
-    <color name="ink">#0A0A0B</color>
+    <color name="body">#C2C5C1</color>
     <style name="Theme.Stratos" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/ink</item>
-        <item name="android:colorAccent">#FF2B1C</item>
+        <item name="android:windowBackground">@color/body</item>
+        <item name="android:colorAccent">#D5472C</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>

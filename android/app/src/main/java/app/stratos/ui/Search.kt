@@ -1,6 +1,12 @@
 package app.stratos.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,7 +63,7 @@ fun SearchScreen(padding: PaddingValues) {
             shell.query, { shell.query = it }, "Songs, artists, albums or people", Modifier.padding(horizontal = Gutter), R.drawable.ic_search,
             KeyboardOptions(imeAction = ImeAction.Search, capitalization = KeyboardCapitalization.None),
             KeyboardActions(onSearch = { focus.clearFocus(); shell.graph.prefs.addSearch(query) }),
-        ) { if (shell.query.isNotEmpty()) IconButton(R.drawable.ic_close, "Clear search", tint = Ink.Soft, size = 20.dp) { shell.query = "" } }
+        ) { if (shell.query.isNotEmpty()) IconButton(R.drawable.ic_close, "Clear search", tint = Ink.GlowSoft, size = 20.dp) { shell.query = "" } }
         val bottom = PaddingValues(bottom = padding.calculateBottomPadding())
         val results = shell.results
         if (query.length < 2) Browse(bottom) else if (results != null) Results(results, bottom) else RowPlaceholders()
@@ -89,19 +95,23 @@ private fun Browse(padding: PaddingValues) {
             }
         }
         item { SectionTitle("Browse by genre") }
-        val rows = Audius.genres.chunked(2)
+        val rows = Audius.genres.chunked(3)
         items(rows.size, { rows[it].first() }) { i ->
-            Row(Modifier.padding(horizontal = Gutter).padding(bottom = 10.dp), Arrangement.spacedBy(10.dp)) {
-                rows[i].forEach { genre ->
-                    Box(Modifier.weight(1f).height(108.dp).clickable { shell.go(ChartRoute(genre)) }) {
-                        Art(covers[genre], Modifier.fillMaxSize(), Monochrome)
-                        Box(Modifier.fillMaxSize().background(Shade))
-                        Text(genreName(genre), Modifier.align(Alignment.BottomStart).padding(12.dp), style = Type.Section, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
+            Row(Modifier.padding(horizontal = Gutter - 2.dp).padding(bottom = 6.dp), Arrangement.spacedBy(6.dp)) {
+                rows[i].forEach { genre -> Pad(genreName(genre), covers[genre], Modifier.weight(1f)) { shell.go(ChartRoute(genre)) } }
+                repeat(3 - rows[i].size) { Spacer(Modifier.weight(1f)) }
             }
         }
         item { Spacer(Modifier.height(20.dp)) }
+    }
+}
+
+/** A pad, like on a drum machine, with a window onto whatever leads that chart this week. */
+@Composable
+private fun Pad(name: String, art: String?, modifier: Modifier, onClick: () -> Unit) = Key(name, modifier.aspectRatio(.93f), radius = 9.dp, onClick = onClick) {
+    Column(Modifier.fillMaxSize().padding(start = 9.dp, end = 9.dp, top = 12.dp, bottom = 5.dp)) {
+        Glass(Modifier.fillMaxWidth().weight(1f), 6.dp) { DotPicture(art, 30, 22, Modifier.fillMaxSize()) }
+        Text(name, Modifier.padding(top = 7.dp, start = 1.dp), style = Type.Tile.copy(fontSize = Type.Tile.fontSize * .92f), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -121,7 +131,7 @@ private fun Results(r: SearchResults, padding: PaddingValues) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Tabs(listOf("All", "Songs", "Albums", "Artists", "People"), shell.searchTab, Modifier.padding(top = 6.dp)) { shell.searchTab = it }
+        Tabs(listOf("All", "Songs", "Albums", "Artists", "People"), shell.searchTab, Modifier.padding(top = 12.dp)) { shell.searchTab = it }
         LazyColumn(Modifier.weight(1f), contentPadding = padding) {
             val songs = r.tracks.filter { t -> r.library.none { it.id == t.id } }
             when (shell.searchTab) {
@@ -138,21 +148,21 @@ private fun Results(r: SearchResults, padding: PaddingValues) {
                     }
                     if (r.artists.isNotEmpty()) item("artists") {
                         SectionTitle("Artists")
-                        Shelf(r.artists.take(10), { it.id }, 10.dp) { a -> Portrait(a.name, a.art, Modifier.size(108.dp, 148.dp)) { shell.go(ArtistRoute(a.id)) } }
+                        Shelf(r.artists.take(10), { it.id }, 12.dp) { a -> Portrait(a.name, a.art, Modifier.width(118.dp)) { shell.go(ArtistRoute(a.id)) } }
                     }
                     if (r.albums.isNotEmpty()) item("albums") {
                         SectionTitle("Albums and playlists", action = "See all".takeIf { r.albums.size > 4 }) { shell.searchTab = 2 }
-                        Shelf(r.albums.take(12), { it.id }) { a -> Card(a.title, a.artist, 140.dp, { shell.open(a) }) { Art(a.art, it) } }
+                        Cases(r.albums.take(12))
                     }
                 }
                 1 -> songs(r.library + songs, "all")
                 2 -> items(r.albums.size, { r.albums[it].id }) { i ->
                     val a = r.albums[i]
-                    ListRow(a.title, "${if (a.isPlaylist) "Playlist" else "Album"} · ${a.artist}", sourceLabel(a.id), { shell.open(a) }) { Art(a.art, it) }
+                    ListRow(a.title, a.artist, sourceLabel(a.id), { shell.open(a) }) { JewelCase(a.art, it) }
                 }
                 3 -> items(r.artists.size, { r.artists[it].id }) { i ->
                     val a = r.artists[i]
-                    ListRow(a.name, if (a.followers > 0) count(a.followers, "follower") else "Artist", null, { shell.go(ArtistRoute(a.id)) }) { Art(a.art, it) }
+                    ListRow(a.name, if (a.followers > 0) count(a.followers, "follower") else "Artist", null, { shell.go(ArtistRoute(a.id)) }) { m -> Glass(m, 7.dp) { DotPicture(a.art, 30, 30, Modifier.fillMaxSize()) } }
                 }
                 4 -> when {
                     session == null -> item { Notice("Find your friends", "Sign in to look people up and follow their playlists.", action = "Sign in") { shell.go(AuthRoute()) } }
@@ -184,11 +194,14 @@ fun sourceLabel(id: String) = app.stratos.data.sourceName(id)
 
 @Composable
 private fun TopResult(title: String, detail: String, art: String?, portrait: Boolean, playing: Boolean = false, onClick: () -> Unit) =
-    Row(Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 20.dp).height(116.dp).background(Ink.Raised).clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
-        Art(art, Modifier.size(116.dp), if (portrait) Monochrome else null)
-        Column(Modifier.weight(1f).padding(16.dp)) {
-            Text(title, color = if (playing) Ink.Signal else Ink.White, style = Type.Section, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(detail, Modifier.padding(top = 4.dp), Ink.Soft, style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Glass(Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 16.dp).height(132.dp).clickable(onClick = onClick), 12.dp) {
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            DotPicture(art, 44, 44, Modifier.fillMaxHeight().aspectRatio(1f))
+            Column(Modifier.weight(1f).padding(14.dp)) {
+                Text(title, color = Ink.Glow, style = Type.dots(25), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(detail, Modifier.padding(top = 5.dp), Ink.GlowSoft, style = Type.Mono, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!portrait) Text(if (playing) "Playing" else "Tap to play", Modifier.padding(top = 2.dp), Ink.GlowSoft, style = Type.Figure)
+            }
         }
     }
 
@@ -209,8 +222,17 @@ fun PersonRow(person: Person) {
     ListRow(person.name, "@${person.handle}", count(person.followers, "follower"), { shell.go(PersonRoute(person.handle)) }) { Initial(person.name, it) }
 }
 
-/** People have no uploaded picture, so their initial is set large in the title face. */
+/** People have no uploaded picture, so their initial is lit up on glass. */
 @Composable
-fun Initial(name: String, modifier: Modifier = Modifier, big: Boolean = false) = Box(modifier.background(Ink.White), Alignment.Center) {
-    Text(name.trim().take(1).uppercase(), color = Ink.Black, style = if (big) Type.Page else Type.Title)
+fun Initial(name: String, modifier: Modifier = Modifier, big: Boolean = false) = Glass(modifier, if (big) 12.dp else 7.dp, Alignment.Center) {
+    Canvas(Modifier.fillMaxSize()) {
+        // Everyone's pattern comes from their own name.
+        val seed = name.trim().lowercase().hashCode(); val n = 9; val cell = size.width / n
+        for (r in 0 until n) for (c in 0 until n) {
+            val bit = (seed * 31 + r * 7919 + minOf(c, n - 1 - c) * 104729).let { it xor (it ushr 13) } * 1274126177
+            val v = ((bit ushr 16) and 7) / 7f
+            drawRect(heat(v * .75f).copy(alpha = .5f), Offset((c + .5f - .36f * v) * cell, (r + .5f - .36f * v) * cell), Size(cell * .72f * v, cell * .72f * v))
+        }
+    }
+    Text(name.trim().take(1).uppercase(), color = Ink.Glow, style = Type.dots(if (big) 76 else 34))
 }

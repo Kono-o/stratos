@@ -19,6 +19,11 @@ data class Settings(
     val archive: Boolean = true,
     val server: Server? = null,
     val searches: List<String> = emptyList(),
+    val skin: String = "silver",
+    /** Which visual the player's screen shows. */
+    val visual: Int = 0,
+    val eqOn: Boolean = false,
+    val eq: List<Float> = List(10) { 0f },
 )
 
 /** App-private storage. Backups are off, so sessions and server passwords stay on this device. */
