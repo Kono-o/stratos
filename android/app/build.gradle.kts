@@ -26,7 +26,7 @@ android {
         minSdk = 26
         targetSdk = 37
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
-        versionName = System.getenv("VERSION_NAME") ?: "0.1.0"
+        versionName = System.getenv("VERSION_NAME") ?: "0.0.1"
         buildConfigField("String", "SITE_URL", "\"${setting("SITE_URL")}\"")
         buildConfigField("String", "REPO", "\"${setting("REPO")}\"")
     }

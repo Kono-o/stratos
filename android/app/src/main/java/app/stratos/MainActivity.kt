@@ -76,7 +76,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
         StratosApp.graph.player.connect()
-        if (savedInstanceState == null) incoming.value = intent
+        if (savedInstanceState == null) {
+            incoming.value = intent
+            StratosApp.graph.updates.checkOnStart()
+        }
         setContent { StratosTheme { App(incoming) } }
     }
 
@@ -160,6 +163,7 @@ private fun App(incoming: MutableStateFlow<Intent?>) {
             val deck by remember { derivedStateOf { shell.deck.value > 0f || shell.playerOpen } }
             if (deck) DeckScreen()
             Sheets()
+            if (welcomed && shell.sheet == null) UpdateSheet()
             AnimatedVisibility(!welcomed, enter = fadeIn(), exit = fadeOut(tween(450)) + scaleOut(tween(450), 1.12f)) { Welcome() }
             Messages(Modifier.align(Alignment.BottomCenter).padding(bottom = dock + 8.dp))
         }

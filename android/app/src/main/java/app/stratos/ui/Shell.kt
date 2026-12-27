@@ -195,6 +195,7 @@ fun explain(e: Throwable): String = when (e) {
     is app.stratos.source.HttpError -> e.message ?: "The server couldn't finish that"
     is java.net.UnknownHostException, is java.net.ConnectException -> "You're offline, or the server can't be reached"
     is java.net.SocketTimeoutException -> "That took too long. Try again."
+    is java.net.SocketException, is javax.net.ssl.SSLException, is java.io.EOFException, is java.net.ProtocolException -> "The connection dropped. Try again."
     else -> e.message?.takeIf { it.length < 160 } ?: "Something went wrong. Try again."
 }
 

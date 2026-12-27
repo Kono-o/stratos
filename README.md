@@ -24,7 +24,7 @@ It needs Android 8 or newer. The liquid metal and artist belt effects use shader
 
 ## Install
 
-Get the APK from [stratos-player.vercel.app](https://stratos-player.vercel.app) or [Releases](https://github.com/Kono-o/stratos/releases), open it on your phone, and allow your browser to install apps when Android asks.
+Get the APK from [stratos-player.vercel.app](https://stratos-player.vercel.app) or [Releases](https://github.com/Kono-o/stratos/releases), open it on your phone, and allow your browser to install apps when Android asks. After that, Stratos tells you when there's a new release and can install it for you.
 
 ## Where the music comes from
 
@@ -50,6 +50,8 @@ cd android
 
 `SITE_URL` in `android/backend.properties` is the server the app talks to. Leave it empty to build without accounts, sharing or link import. Everything else works.
 
+`./release.sh 0.0.2 "What changed"` builds, signs and publishes a release. Installed copies offer it the next time they open, and show those notes.
+
 ## Run the server
 
 `web/` holds the website, the accounts API (Hono, Better Auth, Postgres) and the link importer (Python, yt-dlp). It's built for Vercel and any Postgres database, such as Neon, and fits in their free tiers.
@@ -73,7 +75,7 @@ To host your own:
 
 ## Privacy
 
-The app has no ads, analytics or tracking. Listening history stays on your phone. If you make an account, the server stores your name, handle, email, playlists, likes, saved albums and artists, and who you follow. It also keeps the IP address and device type of each sign-in, to limit abuse. Looking up lyrics sends the song's title and artist to LRCLIB, and you can turn that off. The music sources you use see your requests, as any website would.
+The app has no ads, analytics or tracking. Listening history stays on your phone. If you make an account, the server stores your name, handle, email, playlists, likes, saved albums and artists, and who you follow. It also keeps the IP address and device type of each sign-in, to limit abuse. Looking up lyrics sends the song's title and artist to LRCLIB, and you can turn that off. When it opens, the app asks GitHub whether there's a new release. The music sources you use see your requests, as any website would.
 
 ## Licence
 

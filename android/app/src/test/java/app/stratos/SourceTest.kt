@@ -1,6 +1,7 @@
 package app.stratos
 
 import app.stratos.data.AppJson
+import app.stratos.data.Release
 import app.stratos.source.Archive
 import app.stratos.source.Lrc
 import app.stratos.source.LyricsSource
@@ -55,4 +56,19 @@ class SourceTest {
 
     @Test fun `odd file names still make a valid address`() =
         assertEquals("https://archive.org/download/x/a%20%23%201.mp3", Archive.streamUrl("x/a # 1.mp3"))
+
+    @Test fun `only a higher version counts as an update`() {
+        for ((a, b) in listOf("0.0.2" to "0.0.1", "0.0.10" to "0.0.9", "0.1" to "0.0.9", "1.0.0" to "0.9.9")) {
+            assertTrue("$a over $b", Release.isNewer(a, b)); assertFalse("$b over $a", Release.isNewer(b, a))
+        }
+        assertFalse(Release.isNewer("0.0.1", "0.0.1"))
+        assertFalse(Release.isNewer("0.1", "0.1.0"))
+    }
+
+    @Test fun `a release is read from GitHub without its markup`() {
+        val release = Release.read(AppJson.parseToJsonElement("""{"tag_name":"v0.0.2","body":"## New\r\n- **Faster** search\n\n**Full Changelog**: https://x",
+            "assets":[{"name":"stratos.apk.sha256"},{"name":"stratos.apk","size":34,"digest":"sha256:abc","browser_download_url":"https://x/stratos.apk"}]}"""))
+        assertEquals(Release("0.0.2", listOf("New", "Faster search"), "https://x/stratos.apk", 34, "abc"), release)
+        assertEquals(null, Release.read(AppJson.parseToJsonElement("""{"tag_name":"v0.0.2","assets":[]}""")))
+    }
 }

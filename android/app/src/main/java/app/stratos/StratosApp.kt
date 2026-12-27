@@ -7,6 +7,7 @@ import app.stratos.data.Downloads
 import app.stratos.data.Library
 import app.stratos.data.Prefs
 import app.stratos.data.StratosDb
+import app.stratos.data.Updates
 import app.stratos.play.PlayerController
 import app.stratos.source.Catalog
 import app.stratos.source.Http
@@ -36,6 +37,7 @@ class Graph(app: Application) {
     val catalog = Catalog(library, prefs)
     val lyrics = LyricsSource(library.dao)
     val downloads = Downloads(app, library, prefs)
+    val updates = Updates(app, scope)
     val player = PlayerController(app, scope, library, prefs, ::say)
 }
 

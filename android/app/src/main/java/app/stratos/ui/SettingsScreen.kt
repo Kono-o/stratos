@@ -57,11 +57,7 @@ import app.stratos.BuildConfig
 import app.stratos.data.Server
 import app.stratos.R
 import app.stratos.play.EqPresets
-import app.stratos.source.Http
 import app.stratos.source.MusicServer
-import app.stratos.source.get
-import app.stratos.source.text
-import app.stratos.source.url
 import coil3.SingletonImageLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -115,10 +111,7 @@ fun SettingsScreen(padding: PaddingValues) {
         item("about") {
             Group("About") {
                 SettingRow("Check for updates", "You have version ${BuildConfig.VERSION_NAME}") {
-                    shell.act {
-                        val latest = Http.json(url("https://api.github.com/repos/${BuildConfig.REPO}/releases/latest"))["tag_name"].text?.removePrefix("v")
-                        if (latest == null || latest == BuildConfig.VERSION_NAME) shell.graph.say("You have the latest version") else browse("https://github.com/${BuildConfig.REPO}/releases/latest")
-                    }
+                    shell.act { if (!shell.graph.updates.check()) shell.graph.say("You have the latest version") }
                 }
                 SettingRow("See the introduction again") { shell.graph.prefs.update { it.copy(welcomed = false) } }
                 SettingRow("Source code and licences", "Stratos is open source under Apache 2.0") { browse("https://github.com/${BuildConfig.REPO}") }
