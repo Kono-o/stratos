@@ -1,0 +1,99 @@
+@font-face { font-family: Kode; src: url(kode_mono.woff2) format("woff2"); font-weight: 400 700; font-stretch: 75% 125%; font-display: swap }
+@font-face { font-family: Instrument; src: url(instrument_sans.woff2) format("woff2"); font-weight: 400 700; font-stretch: 75% 100%; font-display: swap }
+:root {
+  color-scheme: dark;
+  --ink: #e8efef; --soft: #9aa8a8; --line: #263030; --needle: #e62b3e; --blush: #f3b2ac;
+  --gut: clamp(20px, 4vw, 64px);
+}
+* { box-sizing: border-box; margin: 0 }
+html { background: #000; scroll-behavior: smooth; scroll-padding-top: 20px; -webkit-text-size-adjust: 100% }
+body { color: var(--ink); font: 400 18px/1.5 Instrument, system-ui, sans-serif; font-stretch: 92% }
+h1, h2, dt, .key, nav, ol.songs b { font-family: Kode, ui-monospace, monospace; font-stretch: 75%; letter-spacing: -.045em }
+h2, .shared h1 { font-size: clamp(36px, 4.6vw, 68px); line-height: 1; font-weight: 600; text-wrap: balance; letter-spacing: -.06em }
+p { max-width: 46ch; text-wrap: pretty }
+a { color: inherit; text-underline-offset: .25em; text-decoration-color: var(--soft) }
+a:hover { text-decoration-color: var(--needle) }
+:focus-visible { outline: 2px solid var(--blush); outline-offset: 4px }
+.skip { position: absolute; left: -999px }
+.skip:focus { left: 20px; top: 20px; z-index: 9; background: #000; padding: 8px }
+
+.bar { position: absolute; inset: 0 0 auto; z-index: 5; display: flex; align-items: center; justify-content: space-between; padding: 18px var(--gut) }
+.bar img { display: block; margin-left: -12px }
+nav { display: flex; gap: clamp(16px, 2.4vw, 34px); font-size: 18px; font-weight: 500 }
+nav a { text-decoration: none; padding: 10px 0 }
+nav a:hover { color: var(--blush) }
+
+.key {
+  display: inline-block; padding: 15px 22px 16px; border-radius: 5px; background: var(--needle); color: #000;
+  font-size: 21px; font-weight: 700; line-height: 1; text-decoration: none;
+  box-shadow: inset 0 1px #ffffff52, inset 0 -3px #00000038; transition: transform .12s, box-shadow .12s, background .12s;
+}
+.key:hover { background: #f23a4d }
+.key:active { transform: translateY(2px); box-shadow: inset 0 2px #00000038 }
+.key.quiet { background: #0b1010; color: var(--ink); box-shadow: inset 0 0 0 1px var(--line), inset 0 -3px #00000080 }
+.key.quiet:hover { background: #151d1d }
+.note { color: var(--soft); font-size: 15px }
+
+#top { display: grid; grid-template-columns: minmax(0, 43fr) minmax(0, 57fr) }
+.side { grid-area: 1 / 1; padding-left: var(--gut); position: relative; z-index: 2 }
+.stage { grid-area: 1 / 2; position: sticky; top: 0; height: 100svh; overflow: clip; overflow-clip-margin: 40vw }
+.stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: pan-y; cursor: grab }
+.stage canvas:active { cursor: grabbing }
+.phone {
+  position: absolute; left: 50%; top: 50%; height: min(74svh, 88%); aspect-ratio: 540 / 1200; translate: -50% -50%;
+  border-radius: 14px; background: #000; overflow: hidden; pointer-events: none; box-shadow: 0 0 0 1px #3a4747, 0 0 0 7px #000, 0 0 0 8px var(--line);
+}
+.phone img { position: absolute; inset: 0; width: 100%; height: 100%; clip-path: inset(100% 0 0 0); transition: clip-path .55s cubic-bezier(.7, 0, .2, 1) }
+.phone img:first-child, .phone img.on { clip-path: inset(0) }
+.phone img.off { clip-path: inset(0); transition: none }
+
+.side section { min-height: 100svh; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 22px; padding: 72px 0 }
+.hero h1 { width: min(100%, 560px) }
+.hero svg { display: block; width: 100%; overflow: visible }
+.hero path { fill: none; stroke: var(--ink); stroke-width: 12.5; stroke-miterlimit: 9; stroke-dasharray: 1; animation: draw 1.5s cubic-bezier(.6, 0, .2, 1) backwards }
+@keyframes draw { from { stroke-dashoffset: 1 } }
+.lead { font-size: clamp(19px, 1.5vw, 23px); line-height: 1.42 }
+dl { width: 100%; max-width: 520px; display: grid; gap: 16px }
+dt { font-size: 22px; font-weight: 600; line-height: 1.2 }
+dd { color: var(--soft) }
+.side ol { padding: 0; list-style: none; counter-reset: n; display: grid; gap: 14px }
+.side li { counter-increment: n; display: grid; grid-template-columns: 34px 1fr; max-width: 46ch }
+.side li::before { content: counter(n); font: 700 22px/1.25 Kode, monospace; color: var(--needle) }
+
+footer { position: relative; z-index: 3; background: #000; border-top: 1px solid var(--line); padding: 72px var(--gut) 40px; display: grid; gap: 56px }
+footer section { display: grid; grid-template-columns: minmax(0, 43fr) minmax(0, 28fr) minmax(0, 29fr); gap: 20px 32px }
+footer section h2 { font-size: clamp(30px, 3vw, 44px) }
+footer .note { max-width: none; display: flex; flex-wrap: wrap; gap: 10px 28px }
+
+.shared { min-height: 100svh; padding: 130px var(--gut) 80px; display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 640px); gap: clamp(28px, 5vw, 80px); align-items: start }
+.shared > div { display: grid; gap: 20px; min-width: 0 }
+.shared > div:only-child, .sleeve[hidden] + div { grid-column: 1 / -1; max-width: 640px }
+.sleeve { aspect-ratio: 1; grid-template-columns: 1fr 1fr; gap: 0 !important; border-radius: 6px; overflow: hidden; outline: 1px solid var(--line) }
+.sleeve[hidden] { display: none !important }
+.sleeve img { width: 100%; height: 100%; object-fit: cover; display: block; min-height: 0 }
+.sleeve img:only-child { grid-area: 1 / 1 / 3 / 3 }
+.shared h1 { overflow-wrap: anywhere }
+.songs { list-style: none; padding: 0 }
+.songs li { display: grid; padding: 11px 0; border-top: 1px solid var(--line); min-width: 0 }
+.songs b { font-size: 20px; font-weight: 600; line-height: 1.25 }
+.songs span { color: var(--soft); font-size: 15px }
+.songs b, .songs span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+
+@media (max-width: 800px) {
+  #top { display: block }
+  .stage { height: 50svh; background: #000; z-index: 3; overflow: hidden; border-bottom: 1px solid var(--line) }
+  .phone { height: 47svh; top: 0; translate: -50% 62px; border-radius: 9px }
+  .side { padding-right: var(--gut) }
+  .side section { min-height: 62svh; padding: 48px 0; gap: 18px }
+  .side .hero { min-height: 50svh; justify-content: flex-start; padding-top: 32px }
+  .hero h1 { width: min(78%, 330px) }
+  html { scroll-padding-top: 50svh }
+  footer section, .shared { grid-template-columns: minmax(0, 1fr) }
+  .shared { padding-top: 96px }
+  .sleeve { max-width: 300px }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto }
+  .hero path { animation: none }
+  .phone img, .key { transition: none }
+}

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stratos, an open source music player for Android</title>
+<meta name="description" content="Stream from open music catalogues, play your own files, save songs offline and listen with the screen off. Free and open source.">
+<meta name="theme-color" content="#000000">
+<meta property="og:title" content="Stratos">
+<meta property="og:description" content="An open source music player for Android.">
+<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link rel="preload" href="/assets/kode_mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/assets/style.css">
+<script type="module" src="/assets/site.js"></script>
+</head>
+<body>
+<a class="skip" href="#install">Skip to install</a>
+<header class="bar">
+  <a href="#top" aria-label="Stratos, back to top"><img src="/assets/icon.svg" width="44" height="44" alt=""></a>
+  <nav><a href="#sources">Sources</a><a href="#install">Install</a><a href="https://github.com/Kono-o/stratos">GitHub</a></nav>
+</header>
+<main id="top">
+  <div class="stage" aria-hidden="true">
+    <canvas></canvas>
+    <div class="phone">
+      <img src="/assets/home.webp" width="540" height="1200" alt="">
+      <img src="/assets/player.webp" width="540" height="1200" alt="">
+      <img src="/assets/genres.webp" width="540" height="1200" alt="">
+      <img src="/assets/artists.webp" width="540" height="1200" alt="">
+      <img src="/assets/albums.webp" width="540" height="1200" alt="">
+    </div>
+  </div>
+  <div class="side">
+    <section class="hero" data-screen="0">
+      <h1><svg viewBox="4 -34 459 168" role="img" aria-label="Stratos"><path pathLength="1" d="M57.5,25.0 V11 L46.5,0 H23.5 L12.5,11 V39.0 L23.5,50.0 H46.5 L57.5,61.0 V89 L46.5,100 H23.5 L12.5,89 V75.0 M71.8,0 H129.2 M100.5,0 V106.25 M143.5,106.25 V0 H177.5 L188.5,11 V39.0 L177.5,50.0 H143.5 M163.8,50.0 L188.5,72.0 V106.25 M206,130.0 L231.5,-30.0 L257,130.0 M268.2,0 H325.8 M297,0 V106.25 M351,0 H374 L385,11 V89 L374,100 H351 L340,89 V11 Z M450.5,25.0 V11 L439.5,0 H416.5 L405.5,11 V39.0 L416.5,50.0 H439.5 L450.5,61.0 V89 L439.5,100 H416.5 L405.5,89 V75.0"/></svg></h1>
+      <p class="lead">An open source music player for Android. Stream from open catalogues, play your own files, and save songs for later.</p>
+      <p><a class="key" data-apk href="https://github.com/Kono-o/stratos/releases/latest/download/stratos.apk">Download for Android</a></p>
+      <p class="note" data-release>Free, for Android 8 or newer</p>
+    </section>
+    <section data-screen="1">
+      <h2>The record is the song</h2>
+      <p>The grooves are drawn from the track you’re playing, and the tonearm shows how far in you are. Swap the record for lyrics, dots, chrome or light beams.</p>
+      <p>Playback carries on with the screen off. There’s a queue, a sleep timer, skip silence and a ten-band equaliser.</p>
+    </section>
+    <section data-screen="2">
+      <h2>Turn the dial to find something</h2>
+      <p>Genres sit around the edge of a giant record. Spin it and stop on one, or type a song, album or artist to search every source at once.</p>
+    </section>
+    <section data-screen="3">
+      <h2>Your artists, on a belt</h2>
+      <p>Favourite artists hang on a stretchy belt you can pull along. Follow friends too, and open the playlists they share.</p>
+      <p>An account is optional. It syncs your library and lets you share playlists.</p>
+    </section>
+    <section data-screen="4">
+      <h2>Keep it with you</h2>
+      <p>Save songs to your phone wherever the source or licence allows it, then play them with no signal.</p>
+      <p>Import the audio files you already own, or connect your own Navidrome, Funkwhale or other Subsonic server.</p>
+    </section>
+    <section data-screen="1" id="sources">
+      <h2>What you can play</h2>
+      <dl>
+        <div><dt>Audius</dt><dd>Stream everything. Save what the artist lets you download.</dd></div>
+        <div><dt>Internet Archive netlabels</dt><dd>Stream and save Creative Commons releases.</dd></div>
+        <div><dt>Your files and server</dt><dd>All of it, online or off.</dd></div>
+        <div><dt>Links</dt><dd>Paste one and yt-dlp reads it, if it has a Creative Commons or public domain licence.</dd></div>
+      </dl>
+      <p>Stratos doesn’t have every song. Most major label music isn’t in these catalogues.</p>
+    </section>
+    <section data-screen="0" id="install">
+      <h2>Install it</h2>
+      <ol>
+        <li>Download the APK on your phone.</li>
+        <li>Open it. If Android asks, allow your browser to install apps.</li>
+        <li>Tap Install, then open Stratos.</li>
+      </ol>
+      <p><a class="key" data-apk href="https://github.com/Kono-o/stratos/releases/latest/download/stratos.apk">Download for Android</a></p>
+      <p class="note"><a href="https://github.com/Kono-o/stratos/releases">All versions and checksums</a></p>
+    </section>
+  </div>
+</main>
+<footer>
+  <section id="privacy">
+    <h2>Privacy</h2>
+    <p>No ads, analytics or tracking, in the app or on this site. Listening history stays on your phone.</p>
+    <p>If you make an account, the server stores your name, handle, email, playlists, likes, saved albums and artists, and who you follow. It keeps the IP address and device type of each sign-in to limit abuse. Lyrics lookups send the song’s title and artist to LRCLIB, and you can turn them off. This page asks GitHub for the latest version number.</p>
+  </section>
+  <p class="note"><a href="https://github.com/Kono-o/stratos">Source code</a><a href="https://github.com/Kono-o/stratos/issues">Report a problem</a><span>Apache 2.0. Artwork in the screenshots belongs to its artists.</span></p>
+</footer>
+</body>
+</html>
