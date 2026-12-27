@@ -1,18 +1,13 @@
 package app.stratos.ui
 
 import android.content.Intent
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,13 +16,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,15 +33,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import app.stratos.BuildConfig
 import app.stratos.R
 import app.stratos.data.Track
+import kotlinx.coroutines.delay
 
 /** Page frame with a back button. The title appears in the bar once the large one scrolls away. */
 @Composable
@@ -52,12 +55,19 @@ fun Page(title: String, padding: PaddingValues, actions: @Composable RowScope.()
     val list = rememberLazyListState()
     val scrolled by remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }
     Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = Gutter - 4.dp).height(56.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            IconKey(R.drawable.ic_arrow_back, "Back", size = 42.dp) { shell.nav.popBackStack() }
+        Row(Modifier.fillMaxWidth().padding(horizontal = Gutter - 4.dp).padding(top = 4.dp).height(62.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            IconKey(R.drawable.ic_arrow_back, "Back") { shell.nav.popBackStack() }
             Text(if (scrolled) title else "", Modifier.weight(1f).padding(horizontal = 6.dp), style = Type.Tile, maxLines = 1, overflow = TextOverflow.Ellipsis)
             actions()
         }
-        LazyColumn(Modifier.weight(1f), list, PaddingValues(bottom = padding.calculateBottomPadding() + 24.dp), content = content)
+        LazyColumn(
+            Modifier.weight(1f).drawWithContent {
+                drawContent()
+                // Rows melt away under the bar instead of being cut.
+                if (list.canScrollBackward) drawRect(Brush.verticalGradient(listOf(Ink.skin.top, Ink.skin.top.copy(alpha = 0f)), endY = 22.dp.toPx()), size = androidx.compose.ui.geometry.Size(size.width, 22.dp.toPx()))
+            },
+            list, PaddingValues(top = 10.dp, bottom = padding.calculateBottomPadding() + 24.dp), content = content,
+        )
     }
 }
 
@@ -73,13 +83,13 @@ private fun Header(title: String, detail: String, by: String? = null, onBy: (() 
 
 /** The case with its disc sliding out of the side. The disc turns while this album plays. */
 @Composable
-private fun OpenCase(art: String?, playing: Boolean) = BoxWithConstraints(Modifier.fillMaxWidth()) {
-    val case = minOf(maxWidth * .68f, 270.dp); val high = case / 1.09f
+private fun OpenCase(art: String?, playing: Boolean, token: String?) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val case = minOf(maxWidth * .68f, 270.dp); val high = case / 1.055f
     val out = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { out.animateTo(1f, spring(.72f, 120f)) }
+    LaunchedEffect(Unit) { delay(180); out.animateTo(1f, spring(.62f, 110f)) }
     val meter = rememberMeter(playing)
-    Disc(art, Modifier.padding(top = high * .035f).offset { IntOffset(((case - high * .93f) * .6f + (maxWidth - case) * out.value * 1.02f + (case - high * .93f) * .4f * out.value).roundToPx(), 0) }.size(high * .93f)) { meter.frame; meter.time * 120f }
-    JewelCase(art, Modifier.width(case))
+    Disc(art, Modifier.padding(top = high * .035f).offset { IntOffset(((case - high * .93f) * .6f + (maxWidth - case) * out.value * 1.02f + (case - high * .93f) * .4f * out.value).roundToPx(), 0) }.graphicsLayer { alpha = (out.value * 5f).coerceIn(0f, 1f) }.size(high * .93f)) { meter.frame; meter.time * 120f }
+    JewelCase(art, Modifier.travels(token).width(case))
 }
 
 /** The same row of controls on every album and playlist: keep on the left, play on the right. */
@@ -91,9 +101,9 @@ private fun Controls(tracks: List<Track>, left: @Composable RowScope.() -> Unit)
     Row(Modifier.fillMaxWidth().padding(start = Gutter - 2.dp, end = Gutter - 2.dp, top = 16.dp, bottom = 14.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         left()
         Spacer(Modifier.weight(1f))
-        IconKey(R.drawable.ic_shuffle, "Shuffle", size = 52.dp, enabled = tracks.isNotEmpty()) { shell.player.play(tracks, shuffle = true) }
+        IconKey(R.drawable.ic_shuffle, "Shuffle", size = 54.dp, enabled = tracks.isNotEmpty()) { shell.player.play(tracks, shuffle = true) }
         val playing = here && now.playing
-        IconKey(if (playing) R.drawable.ic_pause else R.drawable.ic_play_arrow, if (playing) "Pause" else "Play all", Modifier.size(76.dp, 52.dp), glyph = 28.dp, finish = Finish.Dark, enabled = tracks.isNotEmpty()) { if (here) shell.player.toggle() else shell.player.play(tracks) }
+        IconKey(if (playing) R.drawable.ic_pause else R.drawable.ic_play_arrow, if (playing) "Pause" else "Play all", Modifier.size(80.dp, 54.dp), glyph = 28.dp, finish = Finish.Bright, enabled = tracks.isNotEmpty()) { if (here) shell.player.toggle() else shell.player.play(tracks) }
     }
 }
 
@@ -109,27 +119,28 @@ fun AlbumScreen(id: String, padding: PaddingValues) {
     val shell = LocalShell.current
     val key = "album:$id"
     val load = load(key) { shell.catalog.album(id) }
-    val (album, tracks) = load.value ?: (null to emptyList())
-    val saved = shell.library.albums.watch(emptyList()).any { it.id == id }
-    val states = shell.library.downloads.watch(emptyList()).associateBy { it.trackId }
+    val tracks = load.value?.second.orEmpty()
+    val album = load.value?.first ?: shell.peek?.takeIf { it.id == id }
+    val saved = shell.library.keep("albums") { shell.library.albums }.watch(null).orEmpty().any { it.id == id }
+    val states = shell.library.keep("downloads") { shell.library.downloads }.watch(null).orEmpty().associateBy { it.trackId }
     val now = shell.player.now.watch(shell.player.now.value)
 
     Page(album?.title.orEmpty(), padding) {
-        status(load, shell, key)
-        if (album == null) return@Page
+        if (album == null) return@Page status(load, shell, key)
         item("header") {
-            Header(album.title, listOfNotNull(album.year, summary(tracks)).joinToString(", "), album.artist, album.artistId?.let { a -> { shell.go(ArtistRoute(a)) } }) {
-                OpenCase(album.art, now.playing && tracks.any { it.id == now.track?.id })
+            Header(album.title, listOfNotNull(album.year, if (load is Load.Ready) summary(tracks) else null).joinToString(", "), album.artist, album.artistId?.let { a -> { shell.go(ArtistRoute(a)) } }) {
+                OpenCase(album.art, now.playing && tracks.any { it.id == now.track?.id }, shell.lifted?.takeIf { it.endsWith(" $id") })
             }
             Controls(tracks) {
-                IconKey(if (saved) R.drawable.ic_favorite_fill else R.drawable.ic_favorite, if (saved) "Remove from library" else "Add to library", lamp = saved, size = 52.dp) {
+                IconKey(if (saved) R.drawable.ic_favorite_fill else R.drawable.ic_favorite, if (saved) "Remove from library" else "Add to library", lamp = saved, size = 54.dp) {
                     shell.act(if (saved) "Removed from your library" else "Added to your library") { shell.library.setSaved(album, !saved) }
                 }
                 SaveAll(tracks, states.filterValues { it.state == "done" }.keys)
-                IconKey(R.drawable.ic_playlist_add, "Add all to a playlist", size = 52.dp) { shell.sheet = Sheet.AddTo(tracks) }
+                IconKey(R.drawable.ic_playlist_add, "Add all to a playlist", size = 54.dp) { shell.sheet = Sheet.AddTo(tracks) }
             }
         }
-        if (tracks.isEmpty()) item { Notice("Nothing to play", "The source has no playable songs for this release.") }
+        status(load, shell, key)
+        if (tracks.isEmpty() && load is Load.Ready) item { Notice("Nothing to play", "The source has no playable songs for this release.") }
         val own = tracks.map { it.artist }.distinct().size == 1
         items(tracks.size, { "${tracks[it].id} $it" }) { i ->
             val t = tracks[i]
@@ -148,7 +159,7 @@ private fun SaveAll(tracks: List<Track>, done: Set<String>) {
     val allowed = tracks.filter { it.canSave && !it.isLocal }
     if (allowed.isEmpty()) return
     val all = allowed.all { it.id in done }
-    IconKey(if (all) R.drawable.ic_download_done else R.drawable.ic_download, if (all) "Saved offline" else "Save offline", lamp = all, size = 52.dp) { if (!all) shell.save(tracks) }
+    IconKey(if (all) R.drawable.ic_download_done else R.drawable.ic_download, if (all) "Saved offline" else "Save offline", lamp = all, size = 54.dp) { if (!all) shell.save(tracks) }
 }
 
 fun licenceName(licence: String): String {
@@ -166,7 +177,7 @@ fun ArtistScreen(id: String, padding: PaddingValues) {
     val key = "artist:$id"
     val load = load(key) { shell.catalog.artist(id) }
     val page = load.value
-    val saved = shell.library.artists.watch(emptyList()).any { it.id == id }
+    val saved = shell.library.keep("artists") { shell.library.artists }.watch(null).orEmpty().any { it.id == id }
     val now = shell.player.now.watch(shell.player.now.value)
     var all by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
@@ -176,11 +187,11 @@ fun ArtistScreen(id: String, padding: PaddingValues) {
         if (page == null) return@Page
         val artist = page.artist
         item("header") {
-            Glass(Modifier.fillMaxWidth().padding(horizontal = Gutter).height(360.dp), 14.dp) {
-                DotPicture(artist.art ?: artist.banner, 62, 60, Modifier.fillMaxSize())
-                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Brush.verticalGradient(listOf(Ink.Glass.copy(alpha = 0f), Ink.Glass.copy(alpha = .88f), Ink.Glass))).padding(start = 14.dp, end = 14.dp, top = 54.dp, bottom = 14.dp)) {
-                    Text(artist.name, Modifier.semantics { heading() }, Ink.Glow, style = Type.dots(38), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (artist.followers > 0) Text(count(artist.followers, "follower"), Modifier.padding(top = 4.dp), Ink.GlowSoft, style = Type.Mono)
+            Glass(Modifier.fillMaxWidth().padding(horizontal = Gutter).height(370.dp), 32.dp) {
+                DotPicture(artist.art ?: artist.banner, 56, 56, Modifier.fillMaxSize())
+                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Brush.verticalGradient(listOf(Ink.Glass.copy(alpha = 0f), Ink.Glass.copy(alpha = .88f), Ink.Glass))).padding(start = 20.dp, end = 20.dp, top = 70.dp, bottom = 20.dp)) {
+                    Text(artist.name, Modifier.semantics { heading() }, Ink.Glow, style = Type.big(34), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (artist.followers > 0) Text(count(artist.followers, "follower"), Modifier.padding(top = 4.dp), Ink.GlowSoft, style = Type.Lit)
                 }
             }
             Controls(page.tracks) {
@@ -198,7 +209,7 @@ fun ArtistScreen(id: String, padding: PaddingValues) {
         }
         if (page.albums.isNotEmpty()) item("albums") {
             SectionTitle("Albums")
-            Cases(page.albums) { it.year }
+            Cases(page.albums, "artist") { it.year }
         }
         if (!artist.bio.isNullOrBlank()) item("bio") {
             SectionTitle("About")
@@ -210,9 +221,9 @@ fun ArtistScreen(id: String, padding: PaddingValues) {
 @Composable
 fun PlaylistScreen(id: String, padding: PaddingValues) {
     val shell = LocalShell.current
-    val row = remember(id) { shell.library.dao.playlist(id) }.watch(null)
-    val tracks = remember(id) { shell.library.playlistTracks(id) }.watch(emptyList())
-    val states = shell.library.downloads.watch(emptyList()).associateBy { it.trackId }
+    val row = shell.library.keep("playlist $id") { shell.library.dao.playlist(id) }.watch(null)
+    val tracks = shell.library.keep("tracks $id") { shell.library.playlistTracks(id) }.watch(null).orEmpty()
+    val states = shell.library.keep("downloads") { shell.library.downloads }.watch(null).orEmpty().associateBy { it.trackId }
     val now = shell.player.now.watch(shell.player.now.value)
     val session = shell.cloud.session.watch(null)
     val playlist = row ?: return Page("", padding) {}
@@ -223,7 +234,7 @@ fun PlaylistScreen(id: String, padding: PaddingValues) {
                 MiniDisc(id, playlist.name, null, tracks.mapNotNull { t -> t.art }.distinct().take(4), Modifier.width(262.dp), big = true)
             }
             Controls(tracks) {
-                IconKey(R.drawable.ic_edit, "Edit playlist", size = 52.dp) { shell.sheet = Sheet.EditPlaylist(id) }
+                IconKey(R.drawable.ic_edit, "Edit playlist", size = 54.dp) { shell.sheet = Sheet.EditPlaylist(id) }
                 SaveAll(tracks, states.filterValues { it.state == "done" }.keys)
             }
         }
@@ -238,7 +249,7 @@ fun PlaylistScreen(id: String, padding: PaddingValues) {
 @Composable
 private fun ShareButton(id: String, name: String) {
     val context = LocalContext.current
-    IconKey(R.drawable.ic_share, "Share playlist", size = 42.dp) {
+    IconKey(R.drawable.ic_share, "Share playlist") {
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "$name on Stratos\n${BuildConfig.SITE_URL}/playlist?id=$id")
         context.startActivity(Intent.createChooser(send, null))
     }
@@ -276,16 +287,19 @@ fun SharedScreen(id: String, padding: PaddingValues) {
 @Composable
 fun ChartScreen(genre: String, padding: PaddingValues) {
     val shell = LocalShell.current
-    val key = "trending" + genre.let { if (it.isEmpty()) "" else ":$it" }
-    val load = load(key) { shell.catalog.trending(genre.ifEmpty { null }) }
+    val tastes = shell.graph.prefs.settings.watch(shell.graph.prefs.settings.value).tastes
+    // Without a genre, this is the same chart Home shows.
+    val mixed = genre.isEmpty() && tastes.isNotEmpty()
+    val key = if (mixed) "mix:" + tastes.joinToString() else "trending" + if (genre.isEmpty()) "" else ":$genre"
+    val load = load(key) { if (mixed) mix(tastes, shell.catalog::trending) else shell.catalog.trending(genre.ifEmpty { null }) }
     val tracks = load.value.orEmpty()
     val now = shell.player.now.watch(shell.player.now.value)
-    val title = genre.ifEmpty { "Trending" }.let(::genreName)
+    val title = if (mixed) "Your genres" else genre.ifEmpty { "Trending" }.let(::genreName)
     Page(title, padding) {
         item("title") {
             Text(title, Modifier.padding(horizontal = Gutter).semantics { heading() }, style = Type.Page)
             Text("Most played on Audius this week", Modifier.padding(horizontal = Gutter, vertical = 4.dp), Ink.Soft, style = Type.Small)
-            Controls(tracks) { IconKey(R.drawable.ic_playlist_add, "Add all to a playlist", enabled = tracks.isNotEmpty(), size = 52.dp) { shell.sheet = Sheet.AddTo(tracks) } }
+            Controls(tracks) { IconKey(R.drawable.ic_playlist_add, "Add all to a playlist", enabled = tracks.isNotEmpty(), size = 54.dp) { shell.sheet = Sheet.AddTo(tracks) } }
         }
         status(load, shell, key)
         items(tracks.size, { tracks[it].id }) { i -> TrackRow(tracks[i], number = i + 1, playing = now.track?.id == tracks[i].id, onMore = { shell.sheet = Sheet.TrackMenu(tracks[i]) }) { shell.player.play(tracks, i) } }
@@ -295,7 +309,7 @@ fun ChartScreen(genre: String, padding: PaddingValues) {
 @Composable
 fun HistoryScreen(padding: PaddingValues) {
     val shell = LocalShell.current
-    val tracks = remember { shell.library.recent(100) }.watch(emptyList())
+    val tracks = shell.library.keep("history") { shell.library.recent(100) }.watch(null).orEmpty()
     val now = shell.player.now.watch(shell.player.now.value)
     Page("History", padding) {
         item("title") {

@@ -19,7 +19,16 @@ data class Settings(
     val archive: Boolean = true,
     val server: Server? = null,
     val searches: List<String> = emptyList(),
-    val skin: String = "silver",
+    /** "dark", "black", "light" or "auto". */
+    val mode: String = "dark",
+    val colour: String = "ember",
+    /** Surfaces catch the light as the phone moves. */
+    val tilt: Boolean = true,
+    val haptics: Boolean = true,
+    val welcomed: Boolean = false,
+    /** Genres picked when setting up. */
+    val tastes: List<String> = emptyList(),
+    val skipSilence: Boolean = false,
     /** Which visual the player's screen shows. */
     val visual: Int = 0,
     val eqOn: Boolean = false,

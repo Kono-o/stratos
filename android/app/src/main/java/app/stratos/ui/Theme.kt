@@ -1,6 +1,10 @@
 package app.stratos.ui
 
+import android.animation.ValueAnimator
 import androidx.activity.ComponentActivity
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
@@ -8,14 +12,17 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.PlatformTextStyle
@@ -32,60 +39,77 @@ import app.stratos.R
 import app.stratos.StratosApp
 
 /**
- * A faceplate. The body is moulded and printed on; the glass is lit from behind.
+ * Everything the app is made of right now: a [Shade] of plastic under some [Modes] of light.
  * [spectrum] runs from the quietest light to the brightest and colours every picture, meter and visual.
  */
 class Skin(
-    val id: String, val name: String, val light: Boolean, val glassLight: Boolean,
-    val top: Color, val bottom: Color, val well: Color, val line: Color,
+    val light: Boolean, val black: Boolean,
+    val top: Color, val bottom: Color, val panel: Color, val well: Color, val line: Color,
     val text: Color, val soft: Color, val faint: Color,
     val keyTop: Color, val keyBottom: Color,
     val glass: Color, val glow: Color, val glowSoft: Color,
     val needle: Color, val spectrum: List<Color>,
 )
 
-val Skins = listOf(
-    Skin(
-        "silver", "Silver", true, false,
-        Color(0xFFCDCFCB), Color(0xFFB7BAB6), Color(0xFFACB0AB), Color(0xFF989D98),
-        Color(0xFF101211), Color(0xFF383D3A), Color(0xFF4C524E), Color(0xFFEEF0EC), Color(0xFFC6C9C4),
-        Color(0xFF070709), Color(0xFFF6F1E8), Color(0xFFA3A099), Color(0xFFD5472C),
-        listOf(Color(0xFF2A1EA8), Color(0xFF3C7FD6), Color(0xFFDD432C), Color(0xFFF59A52), Color(0xFFFFEFD6)),
-    ),
-    Skin(
-        "ultraviolet", "Ultraviolet", false, false,
-        Color(0xFF2B2538), Color(0xFF17131F), Color(0xFF120F19), Color(0xFF453C58),
-        Color(0xFFF0EBFA), Color(0xFFBCB2D2), Color(0xFF9A8FB4), Color(0xFF494059), Color(0xFF2C2539),
-        Color(0xFF040206), Color(0xFFF4EAFF), Color(0xFFAC96D2), Color(0xFF4CEB9C),
-        listOf(Color(0xFF35107A), Color(0xFF7420D8), Color(0xFFAE55FF), Color(0xFFDDB4FF), Color(0xFFFFFFFF)),
-    ),
-    Skin(
-        "cobalt", "Cobalt", true, true,
-        Color(0xFFF4F6FB), Color(0xFFDCE2F0), Color(0xFFCAD3E8), Color(0xFFB3BFDC),
-        Color(0xFF14205A), Color(0xFF3B487F), Color(0xFF515E94), Color(0xFFFFFFFF), Color(0xFFDDE4F3),
-        Color(0xFFE9EEFC), Color(0xFF2239B4), Color(0xFF4A5CAE), Color(0xFF2B49DB),
-        listOf(Color(0xFFC3D0F8), Color(0xFF93A9F0), Color(0xFF6482E6), Color(0xFF3E5DD6), Color(0xFF1B2C96)),
-    ),
-    Skin(
-        "classic", "Classic", false, false,
-        Color(0xFF45485F), Color(0xFF2B2D3F), Color(0xFF1E202E), Color(0xFF62667F),
-        Color(0xFFF0F1F7), Color(0xFFC3C6D7), Color(0xFFA5A9BF), Color(0xFF7F849E), Color(0xFF4B4E66),
-        Color(0xFF000000), Color(0xFF1BF04B), Color(0xFF26B048), Color(0xFFE5B63C),
-        listOf(Color(0xFF0A5A12), Color(0xFF1FA822), Color(0xFF6BE01E), Color(0xFFE2C52A), Color(0xFFF0562A)),
-    ),
+private fun blend(a: Skin, b: Skin, t: Float): Skin {
+    if (t >= 1f) return b
+    fun m(pick: (Skin) -> Color) = lerp(pick(a), pick(b), t)
+    return Skin(
+        b.light, b.black, m { it.top }, m { it.bottom }, m { it.panel }, m { it.well }, m { it.line }, m { it.text }, m { it.soft }, m { it.faint },
+        m { it.keyTop }, m { it.keyBottom }, m { it.glass }, m { it.glow }, m { it.glowSoft }, m { it.needle }, a.spectrum.zip(b.spectrum) { x, y -> lerp(x, y, t) },
+    )
+}
+
+/** A colour the app comes in. [needle] marks what's happening now, and has a deeper version for light mode. */
+class Shade(val id: String, val name: String, val tint: Color, val needle: Color, val needleLight: Color, val spectrum: List<Color>)
+
+private fun ramp(vararg c: Long) = c.map { Color(it) }
+val Shades = listOf(
+    Shade("ember", "Ember", Color(0xFF8E93A6), Color(0xFFFF8652), Color(0xFFC2410C), ramp(0xFF2C22B0, 0xFF3F83E0, 0xFFE8604A, 0xFFFFAA66, 0xFFFFF1DC)),
+    Shade("violet", "Violet", Color(0xFFA06BFF), Color(0xFF6EF0B4), Color(0xFF6A2BD9), ramp(0xFF35107A, 0xFF7420D8, 0xFFAE55FF, 0xFFDDB4FF, 0xFFFFFFFF)),
+    Shade("cobalt", "Cobalt", Color(0xFF4C74FF), Color(0xFF86A8FF), Color(0xFF2B49DB), ramp(0xFF14227A, 0xFF2B49DB, 0xFF6C8DFF, 0xFFB4C6FF, 0xFFF6F8FF)),
+    Shade("aqua", "Aqua", Color(0xFF2FC4C4), Color(0xFFFFC073), Color(0xFF0B6E78), ramp(0xFF083C52, 0xFF0C7F96, 0xFF2CC7C4, 0xFF9DF3DC, 0xFFF5FFF7)),
+    Shade("candy", "Candy", Color(0xFFFF6FB0), Color(0xFFFF8FC4), Color(0xFFBE1E72), ramp(0xFF4B1266, 0xFFB0288F, 0xFFFF66AE, 0xFFFFB3CF, 0xFFFFF3EC)),
+    Shade("acid", "Acid", Color(0xFF7BE04A), Color(0xFFB9F24A), Color(0xFF3B7A12), ramp(0xFF0B4A2A, 0xFF1C9A46, 0xFF7BE04A, 0xFFD6F56A, 0xFFFBFFE4)),
 )
 
-/** The colours of whichever faceplate is fitted. Reading one in a composable or a draw block follows changes. */
+val Modes = listOf("dark" to "Dark", "black" to "Black", "light" to "Light", "auto" to "Auto")
+
+fun skin(shade: Shade, mode: String): Skin {
+    fun t(c: Long, by: Float = .05f) = lerp(Color(c), shade.tint, by)
+    return when (mode) {
+        "light" -> Skin(
+            true, false, t(0xFFEFF0F3, .02f), t(0xFFE3E5EA, .05f), t(0xFFF9FAFB, .01f), t(0xFFD9DCE2, .05f), t(0xFFCBCED6, .06f),
+            Color(0xFF131419), Color(0xFF4B4E59), Color(0xFF636672), Color(0xFFFFFFFF), t(0xFFEDEFF3, .03f),
+            t(0xFF0C0C10, .03f), Color(0xFFF7F7FA), Color(0xFFA6A8B4), shade.needleLight, shade.spectrum,
+        )
+        "black" -> Skin(
+            false, true, Color.Black, Color.Black, t(0xFF0C0C0E, .025f), t(0xFF08080A, .02f), t(0xFF26272C),
+            Color(0xFFF4F4F7), Color(0xFFABADB8), Color(0xFF858793), t(0xFF222328, .04f), t(0xFF161719, .035f),
+            Color.Black, Color(0xFFF7F7FA), Color(0xFFA0A2AE), shade.needle, shade.spectrum,
+        )
+        else -> Skin(
+            false, false, t(0xFF17181C), t(0xFF101114, .04f), t(0xFF1E1F24, .06f), t(0xFF0E0F12, .05f), t(0xFF34363E, .08f),
+            Color(0xFFF4F4F7), Color(0xFFB0B2BD), Color(0xFF8C8E9A), t(0xFF383A42, .09f), t(0xFF26272D, .07f),
+            t(0xFF060608, .02f), Color(0xFFF7F7FA), Color(0xFFA6A8B4), shade.needle, shade.spectrum,
+        )
+    }
+}
+
+fun shade(id: String) = Shades.firstOrNull { it.id == id } ?: Shades.first()
+
+/** The colours in use. Reading one in a composable or a draw block follows changes. */
 object Ink {
-    var skin by mutableStateOf(Skins.first())
+    var skin by mutableStateOf(skin(Shades.first(), "dark"))
     val Body get() = skin.top
+    val Panel get() = skin.panel
     /** Recessed into the body. */
     val Well get() = skin.well
     val Line get() = skin.line
     val Text get() = skin.text
     val Soft get() = skin.soft
     val Faint get() = skin.faint
-    /** Marks the one thing that is happening now. Never decoration. */
+    /** Marks what is on, playing or chosen. Never decoration. */
     val Needle get() = skin.needle
     val Glass get() = skin.glass
     val Glow get() = skin.glow
@@ -93,54 +117,63 @@ object Ink {
 }
 
 @OptIn(ExperimentalTextApi::class)
-private fun face(file: Int, weight: Int, vararg axes: FontVariation.Setting) =
-    Font(file, FontWeight(weight), variationSettings = FontVariation.Settings(FontVariation.weight(weight), *axes))
+private fun face(file: Int, weight: Int, width: Float) =
+    Font(file, FontWeight(weight), variationSettings = FontVariation.Settings(FontVariation.weight(weight), FontVariation.width(width)))
 
-@OptIn(ExperimentalTextApi::class) private val Printed = FontFamily(face(R.font.archivo, 400, FontVariation.width(100f)), face(R.font.archivo, 500, FontVariation.width(100f)), face(R.font.archivo, 600, FontVariation.width(100f)))
-@OptIn(ExperimentalTextApi::class) private val PrintedWide = FontFamily(face(R.font.archivo, 600, FontVariation.width(125f)), face(R.font.archivo, 750, FontVariation.width(125f)))
-@OptIn(ExperimentalTextApi::class) private val Lit = FontFamily(face(R.font.kode_mono, 500, FontVariation.width(75f)), face(R.font.kode_mono, 600, FontVariation.width(75f)))
-@OptIn(ExperimentalTextApi::class) private val Dotted = FontFamily(face(R.font.doto, 900, FontVariation.Setting("ROND", 0f)))
+private val Shaped = FontFamily(face(R.font.anybody, 500, 122f), face(R.font.anybody, 600, 118f), face(R.font.anybody, 700, 116f))
+private val Reading = FontFamily(face(R.font.instrument_sans, 400, 100f), face(R.font.instrument_sans, 500, 100f), face(R.font.instrument_sans, 600, 100f))
 
-private fun type(family: FontFamily, size: Float, line: Float, weight: Int, spacing: Float = 0f) = TextStyle(
-    fontFamily = family, fontWeight = FontWeight(weight), fontSize = size.sp, lineHeight = line.sp, letterSpacing = spacing.em,
+private fun type(family: FontFamily, size: Float, line: Float, weight: Int, spacing: Float = 0f, features: String? = null) = TextStyle(
+    fontFamily = family, fontWeight = FontWeight(weight), fontSize = size.sp, lineHeight = line.sp, letterSpacing = spacing.em, fontFeatureSettings = features,
     platformStyle = PlatformTextStyle(includeFontPadding = false),
 )
 
-/** Three voices: Archivo is printed on the body, Doto is the big display, Kode Mono is everything else on the glass. */
+/** Anybody, with its television-screen curves, names things. Instrument Sans is for reading. */
 object Type {
-    val Page = type(PrintedWide, 29f, 33f, 750, -.025f)
-    val Title = type(PrintedWide, 24f, 28f, 750, -.02f)
-    val Section = type(PrintedWide, 17f, 22f, 750, -.01f)
-    val Tile = type(PrintedWide, 13f, 16f, 600, -.005f)
-    val Button = type(PrintedWide, 13f, 17f, 600)
-    val Nav = type(PrintedWide, 9.5f, 12f, 600, .01f)
-    val Row = type(Printed, 15.5f, 20f, 500)
-    val Body = type(Printed, 15f, 22f, 400)
-    val Small = type(Printed, 13f, 18f, 400)
-    val Tab = type(Printed, 13.5f, 18f, 600)
-    val Figure = type(Lit, 12.5f, 16f, 500)
-    val Mono = type(Lit, 15f, 20f, 600)
-    val Lyric = type(Dotted, 27f, 33f, 900)
-    fun dots(size: Int) = type(Dotted, size.toFloat(), size * 1.08f, 900)
+    val Page = type(Shaped, 29f, 33f, 700, -.015f)
+    val Title = type(Shaped, 24f, 28f, 700, -.01f)
+    val Section = type(Shaped, 17.5f, 22f, 600, -.005f)
+    val Tile = type(Shaped, 13f, 17f, 600)
+    val Button = type(Reading, 15f, 19f, 600)
+    val Nav = type(Reading, 11.5f, 14f, 600)
+    val Row = type(Reading, 16.5f, 21f, 500, -.005f)
+    val Body = type(Reading, 15.5f, 23f, 400)
+    val Small = type(Reading, 13.5f, 18f, 400)
+    val Tab = type(Reading, 14.5f, 18f, 600)
+    val Figure = type(Reading, 13f, 16f, 500, features = "tnum")
+    val Lit = type(Reading, 15.5f, 20f, 600, features = "tnum")
+    val Lyric = type(Shaped, 25f, 33f, 600)
+    fun big(size: Int) = type(Shaped, size.toFloat(), size * 1.1f, 600, -.01f)
 }
 
 @Composable
 fun StratosTheme(content: @Composable () -> Unit) {
-    val chosen = StratosApp.graph.prefs.settings.watch(StratosApp.graph.prefs.settings.value).skin
+    val s = StratosApp.graph.prefs.settings.watch(StratosApp.graph.prefs.settings.value)
     val view = LocalView.current
-    val skin = Skins.firstOrNull { it.id == chosen } ?: Skins.first()
-    SideEffect {
-        Ink.skin = skin
-        (view.context as? ComponentActivity)?.window?.let { WindowCompat.getInsetsController(it, view).apply { isAppearanceLightStatusBars = skin.light; isAppearanceLightNavigationBars = skin.light } }
+    val night = isSystemInDarkTheme()
+    val mode = if (s.mode == "auto") (if (night) "dark" else "light") else s.mode
+    // The very first frame is already right; later changes wash across.
+    val first = remember { skin(shade(s.colour), mode).also { Ink.skin = it } }
+    val change = remember { Animatable(1f) }
+    var from by remember { mutableStateOf(first) }
+    var to by remember { mutableStateOf(first) }
+    LaunchedEffect(mode, s.colour) {
+        from = Ink.skin; to = skin(shade(s.colour), mode)
+        if (ValueAnimator.areAnimatorsEnabled()) { change.snapTo(0f); change.animateTo(1f, tween(420)) { Ink.skin = blend(from, to, value) } }
+        Ink.skin = to
     }
-    val corner = RoundedCornerShape(6.dp)
+    SideEffect {
+        (view.context as? ComponentActivity)?.window?.let { WindowCompat.getInsetsController(it, view).apply { isAppearanceLightStatusBars = mode == "light"; isAppearanceLightNavigationBars = mode == "light" } }
+    }
+    TiltSensor(s.tilt)
+    val corner = RoundedCornerShape(14.dp)
     MaterialTheme(
-        colorScheme = lightColorScheme(
+        colorScheme = darkColorScheme(
             primary = Ink.Text, onPrimary = Ink.Body, background = Ink.Body, onBackground = Ink.Text,
-            surface = Ink.Body, onSurface = Ink.Text, surfaceContainerLow = Ink.Body, surfaceContainer = Ink.Body,
-            surfaceContainerHigh = Ink.Body, onSurfaceVariant = Ink.Soft, outline = Ink.Line, outlineVariant = Ink.Line, error = Ink.Text,
+            surface = Ink.Panel, onSurface = Ink.Text, surfaceContainerLow = Ink.Panel, surfaceContainer = Ink.Panel,
+            surfaceContainerHigh = Ink.Panel, onSurfaceVariant = Ink.Soft, outline = Ink.Line, outlineVariant = Ink.Line, error = Ink.Text,
         ),
-        shapes = Shapes(corner, corner, corner, corner, corner),
+        shapes = Shapes(corner, corner, corner, corner, RoundedCornerShape(26.dp)),
     ) {
         CompositionLocalProvider(
             LocalContentColor provides Ink.Text,

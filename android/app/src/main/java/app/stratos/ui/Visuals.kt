@@ -69,7 +69,7 @@ fun DrawScope.bars(bands: FloatArray, count: Int = 12, segments: Int = 7) {
         val v = max(bands[i * 2], bands[i * 2 + 1])
         for (s in 0 until segments) {
             val on = v * segments > s + .35f
-            drawRect(if (on) heat(.25f + .75f * s / (segments - 1)) else Ink.Glow.copy(alpha = .09f), Offset(i * (w + gap), size.height - (s + 1) * h + h * .24f), Size(w, h * .7f))
+            drawRoundRect(if (on) heat(.25f + .75f * s / (segments - 1)) else Ink.Glow.copy(alpha = .07f), Offset(i * (w + gap), size.height - (s + 1) * h + h * .24f), Size(w, h * .72f), androidx.compose.ui.geometry.CornerRadius(h * .24f))
         }
     }
 }
@@ -129,10 +129,6 @@ class Beams {
         }
         picture.setPixels(pixels, 0, cols, 0, 0, cols, rows)
         drawImage(image, dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt() + 1, size.height.toInt() + 1), filterQuality = androidx.compose.ui.graphics.FilterQuality.High)
-        // Scan lines
-        var y = 0f
-        val gap = 3 * density
-        while (y < size.height) { drawLine(skin.glass.copy(alpha = .26f), Offset(0f, y), Offset(size.width, y), density); y += gap }
     }
 }
 
@@ -146,7 +142,7 @@ fun DrawScope.mark(kind: Int, at: Offset, cell: Float, ink: Color) {
         0 -> { val a = cell * .09f; drawLine(ink.copy(alpha = .55f), centre - Offset(a, 0f), centre + Offset(a, 0f), hair); drawLine(ink.copy(alpha = .55f), centre - Offset(0f, a), centre + Offset(0f, a), hair) }
         1 -> { var d = c * .12f; while (d < c * 2) { drawLine(ink.copy(alpha = .7f), o + Offset(max(0f, d - c), min(d, c)), o + Offset(min(d, c), max(0f, d - c)), hair * .85f); d += c * .24f } }
         2 -> { drawCircle(ink, c * .43f, centre, style = Stroke(hair * 1.15f)); drawCircle(ink, c * .09f, centre) }
-        else -> drawRect(ink, o, Size(c, c))
+        else -> drawRoundRect(ink, o, Size(c, c), androidx.compose.ui.geometry.CornerRadius(c * .24f))
     }
 }
 
@@ -171,31 +167,26 @@ class Steps(val cols: Int = 16, val rows: Int = 10) {
 }
 
 fun DrawScope.phase(steps: Steps, tape: FloatArray, at: Float) {
-    drawRect(Brush.verticalGradient(listOf(Ink.skin.top, Ink.skin.bottom)))
-    val ink = Ink.Text
-    val margin = 20 * density
-    val cell = min((size.width - margin * 2.4f) / steps.cols, (size.height * .7f) / steps.rows)
-    val left = (size.width - cell * steps.cols) / 2; val top = margin * 1.5f
-    drawRect(Ink.Needle, Offset(left + steps.col * cell, top - cell * .1f), Size(cell, cell * steps.rows + cell * .2f))
-    for (r in 0 until steps.rows) {
-        for (c in 0 until steps.cols) mark(steps.kinds[r * steps.cols + c].toInt(), Offset(left + c * cell, top + r * cell), cell, ink)
-        for (x in listOf(left - cell * .6f, left + cell * (steps.cols + .6f))) drawCircle(ink, density * 1.6f, Offset(x, top + (r + .5f) * cell))
+    val ink = Ink.Glow
+    val margin = 22 * density
+    val heard = tape.any { it > 0 }
+    val cell = min((size.width - margin * 2) / steps.cols, size.height * (if (heard) .68f else .84f) / steps.rows)
+    val wide = cell * steps.cols
+    val left = (size.width - wide) / 2; val top = if (heard) margin else (size.height - cell * steps.rows) / 2
+    drawRoundRect(Brush.verticalGradient(listOf(Ink.Needle, Ink.Needle.copy(alpha = .55f))), Offset(left + steps.col * cell, top - cell * .1f), Size(cell, cell * steps.rows + cell * .2f), androidx.compose.ui.geometry.CornerRadius(cell * .3f))
+    for (r in 0 until steps.rows) for (c in 0 until steps.cols) {
+        val kind = steps.kinds[r * steps.cols + c].toInt()
+        // Columns cool as the head moves away from them.
+        val age = ((steps.col - c + steps.cols) % steps.cols) / steps.cols.toFloat()
+        mark(kind, Offset(left + c * cell, top + r * cell), cell, if (c == steps.col) Color.White else if (kind == 0) ink.copy(alpha = .35f) else heat(1f - age * .75f))
     }
-    val head = left + (steps.col + .5f) * cell
-    for ((y, dir) in listOf(top - cell * .22f to -1f, top + cell * (steps.rows + .22f) to 1f)) drawPath(Path().apply { moveTo(head, y); lineTo(head - cell * .24f, y + dir * cell * .3f); lineTo(head + cell * .24f, y + dir * cell * .3f); close() }, Ink.Needle)
+    if (!heard) return
     // The whole song so far, underneath
-    val base = size.height - margin * .9f
-    val high = (base - (top + cell * steps.rows) - margin * .8f).coerceAtLeast(8f)
+    val base = size.height - margin * .7f
+    val high = (base - (top + cell * steps.rows) - margin * .7f).coerceAtLeast(8f)
     val peak = tape.max().coerceAtLeast(.15f)
-    val wave = Path().apply {
-        moveTo(left, base)
-        tape.forEachIndexed { i, v -> lineTo(left + cell * steps.cols * (i + .5f) / tape.size, base - high * v * v / (peak * peak)) }
-        lineTo(left + cell * steps.cols, base); close()
-    }
-    drawPath(wave, ink.copy(alpha = .78f))
-    val x = left + cell * steps.cols * at
-    drawLine(Ink.Needle, Offset(x, base - high * 1.1f), Offset(x, base + 5 * density), 1.4f * density)
-    brackets(ink.copy(alpha = .8f), inset = 7 * density)
+    val w = wide / tape.size
+    tape.forEachIndexed { i, v -> if (v > 0) { val h = high * v * v / (peak * peak); drawLine(ink.copy(alpha = if (i <= at * tape.size) .8f else .3f), Offset(left + (i + .5f) * w, base), Offset(left + (i + .5f) * w, base - h), w * .6f, androidx.compose.ui.graphics.StrokeCap.Round) } }
 }
 
 @Composable

@@ -1,6 +1,12 @@
 package app.stratos.ui
 
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -17,6 +23,7 @@ import app.stratos.source.SearchResults
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -26,6 +33,11 @@ import kotlinx.serialization.Serializable
 @Serializable object ProfileRoute
 @Serializable object SettingsRoute
 @Serializable object HistoryRoute
+@Serializable object LookRoute
+@Serializable object SoundRoute
+@Serializable object SourcesRoute
+@Serializable object StorageRoute
+@Serializable object AccountRoute
 @Serializable data class AuthRoute(val create: Boolean = true)
 @Serializable data class AlbumRoute(val id: String)
 @Serializable data class ArtistRoute(val id: String)
@@ -62,6 +74,10 @@ enum class Panel { None, Lyrics, Queue, Eq }
 class Shell(val graph: Graph, val nav: NavHostController, val scope: CoroutineScope, private val pickFiles: () -> Unit) {
     var sheet by mutableStateOf<Sheet?>(null)
     var playerOpen by mutableStateOf(false)
+    /** How far up the player is: 0 is away, 1 is open. It follows a finger, then [playerOpen]. */
+    val deck = Animatable(0f)
+    /** Height the player travels, for turning a drag into a distance. */
+    var tall = 1f
     var panel by mutableStateOf(Panel.None)
     var query by mutableStateOf("")
     var results by mutableStateOf<SearchResults?>(null)
@@ -85,7 +101,20 @@ class Shell(val graph: Graph, val nav: NavHostController, val scope: CoroutineSc
         if (route == HomeRoute) nav.navigate(route) { popUpTo(HomeRoute) { saveState = true }; launchSingleTop = true }
         else nav.navigate(route) { popUpTo(HomeRoute) { saveState = true }; launchSingleTop = true; restoreState = restore }
     }
-    fun open(album: Album) = go(AlbumRoute(album.id))
+
+    fun pull(by: Float) { scope.launch { deck.snapTo((deck.value + by / tall).coerceIn(0f, 1f)) } }
+    /** Lets go of the player: a flick decides, otherwise whichever end is nearer. [speed] is upwards, in pixels a second. */
+    fun settle(speed: Float) {
+        val open = if (kotlin.math.abs(speed) > 900) speed > 0 else deck.value > .5f
+        playerOpen = open
+        scope.launch { deck.animateTo(if (open) 1f else 0f, spring(.9f, 380f), speed / tall) }
+    }
+
+    /** The cover that was tapped. It travels to the page it opens. */
+    var lifted by mutableStateOf<String?>(null)
+    /** What's already known about the album being opened, so its page isn't empty while it loads. */
+    var peek: Album? = null
+    fun open(album: Album, from: String? = null) { lifted = from; peek = album; go(AlbumRoute(album.id)) }
     fun importFiles() { sheet = null; pickFiles() }
 
     /** Runs a user action and reports a failure in plain words. */
@@ -119,6 +148,17 @@ class Shell(val graph: Graph, val nav: NavHostController, val scope: CoroutineSc
     fun reload(key: String) { slot(key).apply { state = Load.Busy; at = 0; attempt++ } }
 }
 
+/** Lets a cover travel between the page it was tapped on and the one it opens. */
+class Stage(val shared: SharedTransitionScope, val visible: AnimatedVisibilityScope)
+val LocalStage = compositionLocalOf<Stage?> { null }
+
+@Composable
+fun Modifier.travels(token: String?): Modifier {
+    val stage = LocalStage.current
+    if (stage == null || token == null) return this
+    return with(stage.shared) { this@travels.sharedElement(rememberSharedContentState(token), stage.visible, boundsTransform = { _, _ -> spring(.82f, 340f) }) }
+}
+
 val LocalShell = staticCompositionLocalOf<Shell> { error("No shell") }
 
 /** Loads once and keeps the result, so going back to a page shows it instantly at the same scroll position. */
@@ -145,7 +185,9 @@ fun <T : Any> load(key: String, freshMs: Long = 30 * 60_000L, block: suspend () 
 @Composable
 fun <T> Flow<T>.watch(initial: T): T {
     val flow = remember { this }
-    val value by flow.collectAsState(initial)
+    // A flow that already has an answer shows it from the first frame.
+    @Suppress("UNCHECKED_CAST")
+    val value by flow.collectAsState(if (flow is StateFlow<*>) flow.value as T else initial)
     return value
 }
 

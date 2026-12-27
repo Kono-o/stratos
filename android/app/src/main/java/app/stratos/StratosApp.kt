@@ -31,7 +31,7 @@ class Graph(app: Application) {
 
     val prefs = Prefs(app)
     private val db = Room.databaseBuilder(app, StratosDb::class.java, "stratos.db").build()
-    val library: Library = Library(app, db) { cloud.requestSync() }
+    val library: Library = Library(app, db, scope) { cloud.requestSync() }
     val cloud: Cloud = Cloud(prefs, { library }, db, scope)
     val catalog = Catalog(library, prefs)
     val lyrics = LyricsSource(library.dao)

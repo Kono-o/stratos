@@ -12,31 +12,33 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,20 +46,25 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import app.stratos.ui.*
+import kotlin.reflect.KClass
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -124,42 +131,87 @@ private fun App(incoming: MutableStateFlow<Intent?>) {
         }
     }
 
+    val welcomed = graph.prefs.settings.watch(graph.prefs.settings.value).welcomed
+
     CompositionLocalProvider(LocalShell provides shell) {
-        Box(Modifier.fillMaxSize().body()) {
+        LaunchedEffect(shell.playerOpen) {
+            val to = if (shell.playerOpen) 1f else 0f
+            if (shell.deck.targetValue != to || !shell.deck.isRunning) shell.deck.animateTo(to, spring(.88f, 340f))
+        }
+        Box(Modifier.fillMaxSize().body().onSizeChanged { shell.tall = it.height.coerceAtLeast(1).toFloat() }) {
             val insets = WindowInsets.safeDrawing.asPaddingValues()
             val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-            Column(Modifier.fillMaxSize().consumeWindowInsets(WindowInsets.safeDrawing)) {
-                Strip(Modifier.padding(top = insets.calculateTopPadding()))
-                Screens(shell, PaddingValues(), Modifier.weight(1f).clipToBounds())
-                // Typing needs the room, so the controls step aside for the keyboard.
-                if (typing) Box(Modifier.padding(bottom = insets.calculateBottomPadding()))
-                else Column(Modifier.padding(bottom = insets.calculateBottomPadding())) { Controls(shell) }
+            var dock by remember { mutableStateOf(150.dp) }
+            val density = LocalDensity.current
+            val top = insets.calculateTopPadding()
+            // Pages run the full height and pass behind the dock; their padding keeps the last row reachable.
+            val bottom = if (typing) insets.calculateBottomPadding() else dock + 12.dp
+            // The room steps back as the player comes forward.
+            Box(Modifier.fillMaxSize().graphicsLayer { val o = shell.deck.value; val s = 1f - .07f * o; scaleX = s; scaleY = s; alpha = 1f - .6f * o }
+                // Covered pages shouldn't be read out.
+                .then(if (shell.playerOpen || !welcomed) Modifier.clearAndSetSemantics { } else Modifier)) {
+                Screens(shell, PaddingValues(top = top, bottom = bottom), Modifier.fillMaxSize().consumeWindowInsets(WindowInsets.safeDrawing))
+                Fade(Modifier.align(Alignment.TopCenter).height(top + 10.dp), true)
+                if (!typing) {
+                    Fade(Modifier.align(Alignment.BottomCenter).height(dock * .8f), false)
+                    Box(Modifier.align(Alignment.BottomCenter).onSizeChanged { dock = with(density) { it.height.toDp() } }.padding(bottom = insets.calculateBottomPadding().coerceAtLeast(10.dp))) { Controls(shell) }
+                }
             }
-            AnimatedVisibility(shell.playerOpen, enter = slideInVertically(tween(300)) { -it }, exit = slideOutVertically(tween(240)) { -it }) { DeckScreen() }
+            val deck by remember { derivedStateOf { shell.deck.value > 0f || shell.playerOpen } }
+            if (deck) DeckScreen()
             Sheets()
-            Messages(Modifier.align(Alignment.BottomCenter))
+            AnimatedVisibility(!welcomed, enter = fadeIn(), exit = fadeOut(tween(450)) + scaleOut(tween(450), 1.12f)) { Welcome() }
+            Messages(Modifier.align(Alignment.BottomCenter).padding(bottom = dock + 8.dp))
         }
     }
 }
 
+/** Pages dissolve into the background at the edges instead of being cut off. */
 @Composable
-private fun Screens(shell: Shell, padding: PaddingValues, modifier: Modifier) = NavHost(
-    shell.nav, HomeRoute, modifier, enterTransition = { fadeIn(tween(160)) }, exitTransition = { fadeOut(tween(100)) },
-) {
-    composable<HomeRoute> { HomeScreen(padding) }
-    composable<SearchRoute> { SearchScreen(padding) }
-    composable<LibraryRoute> { LibraryScreen(padding) }
-    composable<ProfileRoute> { ProfileScreen(padding) }
-    composable<SettingsRoute> { SettingsScreen(padding) }
-    composable<HistoryRoute> { HistoryScreen(padding) }
-    composable<AuthRoute> { AuthScreen(it.toRoute<AuthRoute>().create, padding) }
-    composable<AlbumRoute> { AlbumScreen(it.toRoute<AlbumRoute>().id, padding) }
-    composable<ArtistRoute> { ArtistScreen(it.toRoute<ArtistRoute>().id, padding) }
-    composable<PlaylistRoute> { PlaylistScreen(it.toRoute<PlaylistRoute>().id, padding) }
-    composable<SharedRoute> { SharedScreen(it.toRoute<SharedRoute>().id, padding) }
-    composable<PersonRoute> { PersonScreen(it.toRoute<PersonRoute>().handle, padding) }
-    composable<PeopleRoute> { val r = it.toRoute<PeopleRoute>(); PeopleScreen(r.handle, r.kind, padding) }
-    composable<ChartRoute> { ChartScreen(it.toRoute<ChartRoute>().genre, padding) }
+private fun Fade(modifier: Modifier, down: Boolean) = Box(
+    modifier.fillMaxWidth().drawBehind {
+        val solid = if (down) Ink.skin.top else Ink.skin.bottom
+        val stops = listOf(solid, solid.copy(alpha = .86f), solid.copy(alpha = 0f))
+        drawRect(Brush.verticalGradient(if (down) stops else stops.reversed()))
+    },
+)
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun Screens(shell: Shell, padding: PaddingValues, modifier: Modifier) = SharedTransitionLayout(modifier) {
+    val shared = this
+    fun tab(entry: NavBackStackEntry) = tabRoutes.indexOfFirst { entry.destination.hasRoute(it::class) }
+    NavHost(
+        shell.nav, HomeRoute, Modifier.fillMaxSize(),
+        // Tabs slide the way the key in the dock does. Pages come forward out of the one before.
+        enterTransition = { val a = tab(initialState); val b = tab(targetState); if (a >= 0 && b >= 0) fadeIn(tween(200, 40)) + slideInHorizontally(spring(.86f, 420f)) { if (b > a) it / 7 else -it / 7 } else fadeIn(tween(220, 40)) + scaleIn(spring(.86f, 380f), .93f) },
+        exitTransition = { fadeOut(tween(130)) },
+        popEnterTransition = { fadeIn(tween(200)) },
+        popExitTransition = { fadeOut(tween(160)) + scaleOut(tween(220), .94f) },
+    ) {
+        fun <T : Any> page(kind: KClass<T>, content: @Composable (NavBackStackEntry) -> Unit) = composable(kind) { entry ->
+            CompositionLocalProvider(LocalStage provides Stage(shared, this)) { content(entry) }
+        }
+        page(HomeRoute::class) { HomeScreen(padding) }
+        page(SearchRoute::class) { SearchScreen(padding) }
+        page(LibraryRoute::class) { LibraryScreen(padding) }
+        page(ProfileRoute::class) { ProfileScreen(padding) }
+        page(SettingsRoute::class) { SettingsScreen(padding) }
+        page(LookRoute::class) { LookScreen(padding) }
+        page(SoundRoute::class) { SoundScreen(padding) }
+        page(SourcesRoute::class) { SourcesScreen(padding) }
+        page(StorageRoute::class) { StorageScreen(padding) }
+        page(AccountRoute::class) { AccountScreen(padding) }
+        page(HistoryRoute::class) { HistoryScreen(padding) }
+        page(AuthRoute::class) { AuthScreen(it.toRoute<AuthRoute>().create, padding) }
+        page(AlbumRoute::class) { AlbumScreen(it.toRoute<AlbumRoute>().id, padding) }
+        page(ArtistRoute::class) { ArtistScreen(it.toRoute<ArtistRoute>().id, padding) }
+        page(PlaylistRoute::class) { PlaylistScreen(it.toRoute<PlaylistRoute>().id, padding) }
+        page(SharedRoute::class) { SharedScreen(it.toRoute<SharedRoute>().id, padding) }
+        page(PersonRoute::class) { PersonScreen(it.toRoute<PersonRoute>().handle, padding) }
+        page(PeopleRoute::class) { val r = it.toRoute<PeopleRoute>(); PeopleScreen(r.handle, r.kind, padding) }
+        page(ChartRoute::class) { ChartScreen(it.toRoute<ChartRoute>().genre, padding) }
+    }
 }
 
 @Composable
@@ -174,10 +226,10 @@ private fun Controls(shell: Shell) {
 private fun Messages(modifier: Modifier) {
     var message by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { StratosApp.graph.messages.collectLatest { message = it; delay(3200); message = null } }
-    AnimatedVisibility(message != null, modifier.navigationBarsPadding().padding(bottom = 108.dp, start = Gutter, end = Gutter), enter = fadeIn(), exit = fadeOut()) {
+    AnimatedVisibility(message != null, modifier.padding(horizontal = 16.dp), enter = fadeIn(tween(120)) + scaleIn(spring(.6f, 500f), .85f), exit = fadeOut(tween(200)) + scaleOut(tween(200), .92f)) {
         // Keeps the text in place while it fades out.
         var shown by remember { mutableStateOf("") }
         message?.let { shown = it }
-        Text(shown, Modifier.fillMaxWidth().background(Ink.Text, RoundedCornerShape(8.dp)).padding(16.dp).semantics { liveRegion = LiveRegionMode.Polite }, Ink.Body, style = Type.Row)
+        Text(shown, Modifier.background(Ink.Text, RoundedCornerShape(17.dp)).padding(horizontal = 18.dp, vertical = 14.dp).semantics { liveRegion = LiveRegionMode.Polite }, Ink.Body, style = Type.Tab)
     }
 }

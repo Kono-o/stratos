@@ -5,8 +5,12 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.room.withTransaction
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -14,6 +18,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 const val KIND_TRACK = "track"
 const val KIND_ALBUM = "album"
@@ -24,8 +29,17 @@ data class PlaylistCard(val id: String, val name: String, val isPublic: Boolean,
 fun decodeTrack(json: String): Track? = runCatching { AppJson.decodeFromString<Track>(json) }.getOrNull()
 private fun List<String>.tracks() = mapNotNull(::decodeTrack)
 
-class Library(private val context: Context, private val db: StratosDb, private val onChange: () -> Unit) {
+class Library(private val context: Context, private val db: StratosDb, private val scope: CoroutineScope, private val onChange: () -> Unit) {
     val dao = db.dao()
+    private val kept = ConcurrentHashMap<String, StateFlow<*>>()
+
+    /**
+     * Remembers the last value of a query, so a page someone comes back to is complete from its first frame
+     * and can restore where it was scrolled to. Null until the first answer.
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun <T> keep(key: String, query: () -> Flow<T>): StateFlow<T?> =
+        kept.getOrPut(key) { query().stateIn(scope, SharingStarted.WhileSubscribed(5_000), null) } as StateFlow<T?>
     private val audioDir get() = File(context.filesDir, "audio").apply { mkdirs() }
 
     val likes: Flow<List<Track>> = dao.saved(KIND_TRACK).map { rows -> rows.map { it.json }.tracks() }

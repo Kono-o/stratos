@@ -1,5 +1,6 @@
 package app.stratos.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,18 +9,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.Canvas
-import androidx.compose.material3.Icon
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,17 +32,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.width
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.text.drawText
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -58,8 +59,8 @@ fun ProfileScreen(padding: PaddingValues) {
     val shell = LocalShell.current
     val session = shell.cloud.session.watch(shell.cloud.session.value)
     val rhythm = remember { shell.library.rhythm() }.watch(List(16) { LongArray(12) })
-    val top = remember { shell.library.mostPlayed(30, 5) }.watch(emptyList())
-    val public = shell.library.playlists.watch(emptyList()).filter { it.isPublic }
+    val top = shell.library.keep("top") { shell.library.mostPlayed(30, 5) }.watch(null).orEmpty()
+    val public = shell.library.keep("playlists") { shell.library.playlists }.watch(null).orEmpty().filter { it.isPublic }
     val now = shell.player.now.watch(shell.player.now.value)
     var editing by remember { mutableStateOf(false) }
     LaunchedEffect(session?.token) { if (session != null) attempt { shell.cloud.refreshMe() } }
@@ -98,7 +99,7 @@ fun ProfileScreen(padding: PaddingValues) {
         if (session != null) item("public") {
             SectionTitle("Public playlists")
             if (public.isEmpty()) Text("Playlists are private by default. Edit one to share it here.", Modifier.padding(horizontal = Gutter), Ink.Soft, style = Type.Body)
-            else Shelf(public, { it.id }) { p -> MiniDisc(p.id, p.name, count(p.count, "song"), p.covers, Modifier.width(150.dp).clickable { shell.go(PlaylistRoute(p.id)) }) }
+            else Shelf(public, { it.id }) { p -> MiniDisc(p.id, p.name, count(p.count, "song"), p.covers, Modifier.width(150.dp).presses { shell.go(PlaylistRoute(p.id)) }) }
         }
     }
     if (editing && session != null) EditProfile(session.name, session.bio) { editing = false }
@@ -126,7 +127,7 @@ private fun Figures(followers: Int, following: Int, playlists: Int, handle: Stri
     Row(Modifier.fillMaxWidth().padding(horizontal = Gutter, vertical = 18.dp)) {
         listOf(Triple(followers, if (followers == 1) "Follower" else "Followers", "followers"), Triple(following, "Following", "following"), Triple(playlists, if (playlists == 1) "Playlist" else "Playlists", null)).forEach { (n, label, kind) ->
             Column(Modifier.weight(1f).then(if (kind != null) Modifier.clickable { shell.go(PeopleRoute(handle, kind)) } else Modifier).padding(vertical = 4.dp)) {
-                Text("%,d".format(n), style = Type.dots(30))
+                Text("%,d".format(n), style = Type.big(26))
                 Text(label, color = Ink.Soft, style = Type.Small)
             }
         }
@@ -140,24 +141,24 @@ private fun Rhythm(days: List<LongArray>) {
     val total = days.sumOf { it.sum() }
     val measure = androidx.compose.ui.text.rememberTextMeasurer()
     val month = java.time.format.DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())
-    Column(Modifier.fillMaxWidth().padding(horizontal = Gutter).well(12.dp, lerp(Ink.skin.top, Color.White, if (Ink.skin.light) .22f else .02f)).padding(horizontal = 12.dp, vertical = 14.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = Gutter).panel(26.dp).padding(horizontal = 14.dp, vertical = 16.dp)) {
         Canvas(Modifier.fillMaxWidth().aspectRatio(1.27f).semantics { contentDescription = "Listening over the last 16 days, ${span(total)} in total" }) {
             val ink = Ink.Text
             val gutter = 24.dp.toPx(); val head = 24.dp.toPx()
             val cell = min((size.width - gutter) / 16, (size.height - head) / 12)
             fun label(text: String, x: Float, y: Float, centre: Boolean) { val t = measure.measure(text, Type.Figure); drawText(t, ink, Offset(if (centre) (x - t.size.width / 2).coerceIn(0f, size.width - t.size.width) else x, y - t.size.height / 2)) }
-            drawRect(Ink.Needle, Offset(gutter + 15 * cell, head - cell * .1f), Size(cell, cell * 12.2f))
+            drawRoundRect(Ink.Needle.copy(alpha = .2f), Offset(gutter + 15 * cell, head - cell * .1f), Size(cell, cell * 12.2f), CornerRadius(cell * .35f))
             listOf(0, 5, 10).forEach { c -> label(today.minusDays((15 - c).toLong()).format(month), gutter + (c + .5f) * cell, 7.dp.toPx(), true) }
             label("Today", gutter + 15.5f * cell, 7.dp.toPx(), true)
             for (r in 0 until 12) {
                 if (r % 3 == 0) label("%02d".format(r * 2), 0f, head + (r + .5f) * cell, false)
                 for (c in 0 until 16) {
                     val minutes = days[c][r] / 60_000f
-                    mark(if (minutes < .5f) 0 else if (minutes < 10) 1 else if (minutes < 30) 2 else 3, Offset(gutter + c * cell, head + r * cell), cell, ink)
+                    mark(if (minutes < .5f) 0 else if (minutes < 10) 1 else if (minutes < 30) 2 else 3, Offset(gutter + c * cell, head + r * cell), cell, if (minutes < .5f) Ink.Faint else if (c == 15) Ink.Needle else ink)
                 }
             }
         }
-        Text(if (total < 60_000) "Fills in as you listen" else "${span(total)} in 16 days", Modifier.padding(top = 12.dp), style = Type.Mono)
+        Text(if (total < 60_000) "Fills in as you listen" else "${span(total)} in 16 days", Modifier.padding(top = 12.dp), style = Type.Lit)
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             listOf("Under 10 min" to 1, "10 to 30" to 2, "Over 30" to 3).forEach { (text, kind) ->
                 Canvas(Modifier.size(15.dp)) { mark(kind, Offset.Zero, size.width, Ink.Text) }
@@ -176,7 +177,7 @@ fun PersonScreen(handle: String, padding: PaddingValues) {
     val session = shell.cloud.session.watch(null)
     var menu by remember { mutableStateOf(false) }
     var reporting by remember { mutableStateOf(false) }
-    Page(person?.name.orEmpty(), padding, { if (session != null && person?.isMe == false) IconKey(R.drawable.ic_more_vert, "More options", size = 42.dp) { menu = true } }) {
+    Page(person?.name.orEmpty(), padding, { if (session != null && person?.isMe == false) IconKey(R.drawable.ic_more_vert, "More options") { menu = true } }) {
         if (load is Load.Busy) item { RowPlaceholders(4) }
         if (load is Load.Failed) item { Notice("Profile unavailable", load.message, action = "Try again") { shell.reload(key) } }
         if (person == null) return@Page
@@ -196,7 +197,7 @@ fun PersonScreen(handle: String, padding: PaddingValues) {
         val pairs = person.playlists.chunked(2)
         items(pairs.size, { pairs[it].first().id }) { i ->
             Row(Modifier.padding(horizontal = Gutter).padding(bottom = 16.dp), Arrangement.spacedBy(14.dp)) {
-                pairs[i].forEach { p -> MiniDisc(p.id, p.name, count(p.count, "song"), p.covers.take(4), Modifier.weight(1f).clickable { shell.go(SharedRoute(p.id)) }) }
+                pairs[i].forEach { p -> MiniDisc(p.id, p.name, count(p.count, "song"), p.covers.take(4), Modifier.weight(1f).presses { shell.go(SharedRoute(p.id)) }) }
                 if (pairs[i].size == 1) Spacer(Modifier.weight(1f))
             }
         }
@@ -288,7 +289,7 @@ fun AuthScreen(create: Boolean, padding: PaddingValues) {
 fun Prompt(title: String, hint: String, confirm: String, onClose: () -> Unit, password: Boolean = false, body: String? = null, onDone: (String) -> Unit) {
     var value by remember { mutableStateOf("") }
     AlertDialog(
-        onDismissRequest = onClose, containerColor = Ink.Body,
+        onDismissRequest = onClose, containerColor = Ink.Panel,
         title = { Text(title, style = Type.Section) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {

@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 import yt_dlp
 
 OPEN = re.compile(
-    r"creativecommons\.org/|creative commons|public domain|\bcc[ -]?0\b|\bcc[ -]by\b", re.IGNORECASE
+    r"^\s*https?://(?:www\.)?creativecommons\.org/(?:licenses|publicdomain)/|creative commons|public domain|\bcc[ -]?0\b|\bcc[ -]by\b", re.IGNORECASE
 )
 FORMAT = "bestaudio[protocol=https]/best[protocol=https][acodec!=none]"
 

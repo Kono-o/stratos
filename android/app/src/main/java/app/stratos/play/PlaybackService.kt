@@ -84,6 +84,7 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        scope.launch { graph.prefs.settings.collect { player.skipSilenceEnabled = it.skipSilence } }
         restore(player)
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {

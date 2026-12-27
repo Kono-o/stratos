@@ -2,11 +2,17 @@ package app.stratos.ui
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
@@ -56,6 +62,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -81,77 +88,71 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** An album: a CD jewel case with its hinge on the left. Give it a width; the case keeps its shape. */
+/** An album: a CD in a slim clear case, hinged on the left. Give it a width; the case keeps its shape. */
 @Composable
 fun JewelCase(art: String?, modifier: Modifier = Modifier) = Row(
-    modifier.aspectRatio(1.09f).drawBehind { shadow(Rect(Offset.Zero, size), 3.dp.toPx(), 7.dp.toPx(), 3.dp.toPx(), .42f) }
-        .clip(RoundedCornerShape(3.dp)).background(Color(0xFF0C0D0E)).drawWithContent {
+    modifier.aspectRatio(1.055f).drawBehind { shadow(Rect(Offset.Zero, size), 10.dp.toPx(), 10.dp.toPx(), 5.dp.toPx(), if (Ink.skin.light) .2f else .34f) }
+        .clip(RoundedCornerShape(10.dp)).background(Color(0xFF101115)).drawWithContent {
             drawContent()
             val hinge = size.width - size.height
-            // The hinge is ridged black plastic seen through clear plastic.
-            drawRect(Brush.horizontalGradient(0f to Color(0xFF3B3E41), .2f to Color(0xFF111213), .8f to Color(0xFF1D1F21), 1f to Color(0xFF050505), endX = hinge), size = Size(hinge, size.height))
-            var y = size.height * .05f
-            while (y < size.height * .95f) { drawLine(Color.White.copy(alpha = .1f), Offset(hinge * .3f, y), Offset(hinge * .72f, y), 1f); y += 3.dp.toPx() }
-            // Raked light across the lid, brightest at the corner.
-            drawPath(Path().apply { moveTo(hinge, 0f); lineTo(size.width * .74f, 0f); lineTo(hinge + size.width * .2f, size.height); lineTo(hinge, size.height); close() }, Brush.linearGradient(listOf(Color.White.copy(alpha = .3f), Color.White.copy(alpha = .03f)), Offset(hinge, 0f), Offset(size.width * .62f, size.height)))
-            drawRoundRect(Color.White.copy(alpha = .4f), Offset(.5f, .5f), Size(size.width - 1, size.height - 1), CornerRadius(3.dp.toPx()), Stroke(1.dp.toPx() * .8f))
-            drawLine(Color.White.copy(alpha = .3f), Offset(hinge, 0f), Offset(hinge, size.height), 1f)
+            drawRect(Brush.horizontalGradient(listOf(Color.White.copy(alpha = .2f), Color.White.copy(alpha = .05f), Color.Black.copy(alpha = .4f)), endX = hinge), size = Size(hinge, size.height))
+            // Room light on the lid. It wanders as you tilt the phone, and has no edge.
+            drawRect(Brush.radialGradient(listOf(Color.White.copy(alpha = .2f), Color.Transparent), Offset(size.width * (.24f - Tilt.x * .9f), size.height * (-.05f + Tilt.y * .5f)), size.width * .85f))
+            rim(10.dp.toPx(), if (Ink.skin.light) .3f else 1.5f)
         },
 ) {
-    Box(Modifier.fillMaxHeight().weight(.09f))
+    Box(Modifier.fillMaxHeight().weight(.055f))
     Art(art, Modifier.fillMaxHeight().weight(1f))
 }
 
-/** A picture disc. The label turns; the light on it stays put. */
+private val pearl = listOf(0x00FFFFFF, 0x38FFFFFF, 0x2468E0FF, 0x2AFF8AD8, 0x0AFFFFFF, 0x00FFFFFF, 0x30FFFFFF, 0x20FFE28A, 0x207DFFC8, 0x0AFFFFFF, 0x00FFFFFF).map { Color(it) }
+
+/** A picture disc. The label turns; the colours on it follow the light in the room. */
 @Composable
 fun Disc(art: String?, modifier: Modifier = Modifier, angle: () -> Float = { 0f }) = Box(
-    modifier.aspectRatio(1f).drawBehind { drawCircle(Color.Black.copy(alpha = .3f), size.width / 2 + 2.dp.toPx(), center + Offset(0f, 2.dp.toPx())) }.clip(CircleShape).background(Color(0xFFBFC3C7)).drawWithContent {
+    modifier.aspectRatio(1f).clip(CircleShape).background(Color(0xFF1B1C21)).drawWithContent {
         drawContent()
         val r = size.width / 2
-        val shine = listOf(0x00FFFFFF, 0x66FFFFFF, 0x2650E0FF, 0x33FF6AD5, 0x00FFFFFF, 0x00FFFFFF, 0x4DFFFFFF, 0x26FFE066, 0x264DFFB0, 0x00FFFFFF, 0x00FFFFFF).map { Color(it) }
-        drawCircle(Brush.sweepGradient(shine, center), r)
-        listOf(.98f, .97f, .43f).forEach { drawCircle(Color.White.copy(alpha = .28f), r * it, center, style = Stroke(1.dp.toPx() * .7f)) }
+        rotate(20f + Tilt.x * 110f + Tilt.y * 50f) { drawCircle(Brush.sweepGradient(pearl, center), r) }
+        drawCircle(Color.White.copy(alpha = .22f), r - .6.dp.toPx(), center, style = Stroke(1.2.dp.toPx()))
         // Clear hub, then the hole through to whatever is behind.
-        drawCircle(Color(0xFFD9DDE0).copy(alpha = .82f), r * .3f)
-        drawCircle(Color.White.copy(alpha = .7f), r * .3f, style = Stroke(1.dp.toPx()))
-        drawCircle(Color.Black.copy(alpha = .2f), r * .22f, style = Stroke(1.dp.toPx()))
-        drawCircle(Color(0xFF0A0A0B), r * .125f)
+        drawCircle(Color(0xFFE9EBF2).copy(alpha = .3f), r * .3f)
+        drawCircle(Color.White.copy(alpha = .4f), r * .3f, style = Stroke(1.dp.toPx()))
+        drawCircle(Color(0xFF08080A), r * .13f)
     },
 ) { Art(art, Modifier.fillMaxSize().graphicsLayer { rotationZ = angle() }) }
 
-private val shells = listOf(0xFF1FA8BC, 0xFFEC7626, 0xFF6FA92A, 0xFF8655CB, 0xFFD93F68, 0xFF4F575F).map { Color(it) }
+private val shells = listOf(0xFF27B4C4, 0xFFFF8A4C, 0xFF7CB342, 0xFF8E6CF0, 0xFFF0609A, 0xFF5B7BE8).map { Color(it) }
+fun shell(id: String) = shells[(id.hashCode() % shells.size + shells.size) % shells.size]
 
-/** A playlist: a MiniDisc in coloured clear plastic, named on its own label. */
+/** A playlist: a MiniDisc in tinted clear plastic, named on its own label. */
 @Composable
 fun MiniDisc(id: String, name: String, detail: String?, covers: List<String>, modifier: Modifier = Modifier, big: Boolean = false) {
-    val shell = shells[(id.hashCode() % shells.size + shells.size) % shells.size]
+    val tint = shell(id)
+    val round = if (big) 24.dp else 16.dp
     Column(
         modifier.aspectRatio(1.02f).drawBehind {
-            val r = (if (big) 9.dp else 6.dp).toPx()
-            shadow(Rect(Offset.Zero, size), r, 7.dp.toPx(), 3.dp.toPx(), .36f)
-            drawRoundRect(Brush.linearGradient(listOf(lerp(shell, Color.White, .3f), shell, lerp(shell, Color.Black, .3f))), cornerRadius = CornerRadius(r))
-            // The disc inside, showing through.
-            val c = Offset(size.width * .5f, size.height * .44f)
-            drawCircle(Color.Black.copy(alpha = .2f), size.width * .405f, c)
-            drawCircle(Color.White.copy(alpha = .2f), size.width * .405f, c, style = Stroke(1.dp.toPx()))
-            drawRoundRect(Color.White.copy(alpha = .55f), Offset(.7f, .7f), Size(size.width - 1.4f, size.height - 1.4f), CornerRadius(r), Stroke(1.dp.toPx()))
-            drawRoundRect(Brush.verticalGradient(listOf(Color.White.copy(alpha = .35f), Color.Transparent), endY = size.height * .16f), Offset(3f, 3f), Size(size.width - 6f, size.height * .16f), CornerRadius(r))
+            val r = round.toPx()
+            shadow(Rect(Offset.Zero, size), r, 10.dp.toPx(), 5.dp.toPx(), if (Ink.skin.light) .2f else .3f)
+            // Colour pools at the bottom of clear plastic, where it's thickest.
+            drawRoundRect(Brush.verticalGradient(listOf(lerp(tint, Color.White, .18f), lerp(tint, Color.Black, .1f), lerp(tint, Color.Black, .26f))), cornerRadius = CornerRadius(r))
+            drawRoundRect(Brush.radialGradient(listOf(Color.White.copy(alpha = .42f), Color.Transparent), Offset(size.width * (.3f - Tilt.x * .6f), 0f), size.width * .8f), cornerRadius = CornerRadius(r))
+            drawRoundRect(Brush.radialGradient(listOf(lerp(tint, Color.White, .35f).copy(alpha = .6f), Color.Transparent), Offset(size.width * .5f, size.height * 1.05f), size.width * .6f), cornerRadius = CornerRadius(r))
+            rim(r, if (Ink.skin.light) .6f else 3f)
         }.padding(if (big) 14.dp else 9.dp),
     ) {
         Row(Modifier.fillMaxWidth().weight(1f)) {
-            Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(Color(0xFF17181A))) { Covers(covers, Modifier.fillMaxSize()) }
-            // Sliding metal shutter
-            Canvas(Modifier.padding(start = if (big) 10.dp else 6.dp).fillMaxHeight().fillMaxWidth(.24f)) {
-                val r = 2.dp.toPx()
-                drawRoundRect(Color.Black.copy(alpha = .35f), Offset(-1f, 1f), size, CornerRadius(r))
-                drawRoundRect(Brush.horizontalGradient(0f to Color(0xFF9EA3A6), .25f to Color(0xFFF7F9FA), .55f to Color(0xFFB9BEC1), .8f to Color(0xFFE6E9EA), 1f to Color(0xFF8D9396)), cornerRadius = CornerRadius(r))
-                drawRoundRect(Color(0xFF26292B), Offset(size.width * .3f, size.height * .2f), Size(size.width * .4f, size.height * .44f), CornerRadius(1.dp.toPx()))
-                for (i in 0..2) drawLine(Color.Black.copy(alpha = .3f), Offset(size.width * .25f, size.height * (.8f + i * .05f)), Offset(size.width * .75f, size.height * (.8f + i * .05f)), 1.dp.toPx())
+            Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(if (big) 12.dp else 8.dp)).background(Color(0xFF17181A))) { Covers(covers, Modifier.fillMaxSize()) }
+            // Satin shutter
+            Canvas(Modifier.padding(start = if (big) 10.dp else 6.dp).fillMaxHeight().fillMaxWidth(.2f)) {
+                val r = CornerRadius((if (big) 10.dp else 7.dp).toPx())
+                drawRoundRect(Brush.horizontalGradient(listOf(Color(0xFFDDE0E8), Color(0xFFF8F9FC), Color(0xFFCDD1DB))), cornerRadius = r)
+                drawRoundRect(Color(0xFF22242B), Offset(size.width * .3f, size.height * .16f), Size(size.width * .4f, size.height * .42f), CornerRadius(size.width * .14f))
             }
         }
-        Column(Modifier.padding(top = if (big) 10.dp else 6.dp).fillMaxWidth().clip(RoundedCornerShape(2.dp)).background(Color(0xFFF4F4F0)).padding(horizontal = if (big) 10.dp else 7.dp, vertical = if (big) 7.dp else 4.dp)) {
-            Text(name, color = Color(0xFF141516), style = if (big) Type.Section else Type.Tile, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (detail != null) Text(detail, color = Color(0xFF55595C), style = if (big) Type.Small else Type.Small.copy(fontSize = Type.Small.fontSize * .86f, lineHeight = Type.Small.lineHeight * .84f), maxLines = 1)
+        Column(Modifier.padding(top = if (big) 11.dp else 7.dp).fillMaxWidth().clip(RoundedCornerShape(if (big) 12.dp else 8.dp)).background(Color(0xF2FFFFFF)).padding(horizontal = if (big) 13.dp else 9.dp, vertical = if (big) 9.dp else 5.dp)) {
+            Text(name, color = Color(0xFF131419), style = if (big) Type.Section else Type.Tile, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (detail != null) Text(detail, color = Color(0xFF565966), style = if (big) Type.Small else Type.Small.copy(fontSize = Type.Small.fontSize * .88f, lineHeight = Type.Small.lineHeight * .86f), maxLines = 1)
         }
     }
 }
@@ -161,38 +162,41 @@ fun MiniDisc(id: String, name: String, detail: String?, covers: List<String>, mo
 fun Spine(title: String, artist: String, art: String?, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val touch = remember { MutableInteractionSource() }
     val held by touch.collectIsPressedAsState()
-    val out by animateDpAsState(if (held) 16.dp else 0.dp, spring(.55f, 700f), label = "pull")
+    val out by animateDpAsState(if (held) 18.dp else 0.dp, spring(.45f, 600f), label = "pull")
     Click(held)
-    val base = rememberTint(art)?.let { Color(it) } ?: Color(0xFF33373A)
-    val ink = if (base.luminance() > .32f) Color(0xFF101112) else Color.White
+    val base = rememberTint(art)?.let { Color(it) } ?: Color(0xFF33363E)
+    val ink = if (base.luminance() > .32f) Color(0xFF101115) else Color.White
     Row(
-        modifier.offset { IntOffset(out.roundToPx(), 0) }.fillMaxWidth().height(46.dp).clickable(touch, null, onClick = onClick).drawBehind {
-            drawRect(Brush.verticalGradient(0f to lerp(base, Color.White, .34f), .09f to lerp(base, Color.White, .1f), .5f to base, .93f to lerp(base, Color.Black, .22f), 1f to Color.Black))
+        modifier.offset { IntOffset(out.roundToPx(), 0) }.padding(bottom = 4.dp).fillMaxWidth().height(50.dp).clip(RoundedCornerShape(11.dp)).clickable(touch, null, onClick = onClick).drawBehind {
+            drawRect(Brush.verticalGradient(listOf(lerp(base, Color.White, .12f), base, lerp(base, Color.Black, .12f))))
+            drawRect(Brush.radialGradient(listOf(Color.White.copy(alpha = .16f), Color.Transparent), Offset(size.width * (.6f - Tilt.x), -size.height * .3f), size.width * .5f))
         },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Art(art, Modifier.size(46.dp))
-        Text(title, Modifier.weight(1f).padding(start = 12.dp), ink, style = Type.Tile, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(artist, Modifier.widthIn(max = 124.dp).padding(start = 12.dp, end = 14.dp), ink.copy(alpha = .82f), style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
+        Art(art, Modifier.size(50.dp))
+        Text(title, Modifier.weight(1f).padding(start = 13.dp), ink, style = Type.Tile, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(artist, Modifier.widthIn(max = 124.dp).padding(start = 12.dp, end = 15.dp), ink.copy(alpha = .85f), style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
     }
 }
 
 /** A stack of spines standing in a slot in the body. */
 @Composable
 fun <T> Rack(items: List<T>, modifier: Modifier = Modifier, spine: @Composable (T) -> Unit) =
-    Column(modifier.fillMaxWidth().padding(horizontal = Gutter).well(6.dp).padding(horizontal = 6.dp, vertical = 7.dp)) { items.forEach { spine(it) } }
+    Column(modifier.fillMaxWidth().padding(horizontal = Gutter).well(18.dp).padding(start = 7.dp, end = 7.dp, top = 7.dp, bottom = 3.dp)) { items.forEach { spine(it) } }
 
 /** Flick through what you've been playing. The case facing you is the one that plays. */
 @Composable
 fun Flow(tracks: List<Track>, playing: String?, onPlay: (Int) -> Unit) {
     val pager = rememberPagerState { tracks.size }
     val scope = rememberCoroutineScope()
-    val case = 206.dp
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val case = 224.dp
+    // The front cover throws its colour on the wall behind.
+    val wall by animateColorAsState(rememberWall(tracks.getOrNull(pager.currentPage)?.art), tween(500), label = "wall")
+    BoxWithConstraints(Modifier.fillMaxWidth().drawBehind { drawCircle(Brush.radialGradient(listOf(wall.copy(alpha = if (Ink.skin.light) .4f else .5f), Color.Transparent), Offset(size.width / 2, size.height * .44f), size.width * .62f), size.width * .62f, Offset(size.width / 2, size.height * .44f)) }) {
         val side = (maxWidth - case) / 2
         val travel = with(LocalDensity.current) { case.toPx() }
         HorizontalPager(
-            pager, Modifier.fillMaxWidth().height(236.dp), PaddingValues(horizontal = side), PageSize.Fixed(case), beyondViewportPageCount = 3,
+            pager, Modifier.fillMaxWidth().height(262.dp), PaddingValues(horizontal = side), PageSize.Fixed(case), beyondViewportPageCount = 3,
             flingBehavior = PagerDefaults.flingBehavior(pager, PagerSnapDistance.atMost(6)), key = { tracks[it].id },
         ) { page ->
             fun away() = (pager.currentPage - page) + pager.currentPageOffsetFraction
@@ -202,7 +206,7 @@ fun Flow(tracks: List<Track>, playing: String?, onPlay: (Int) -> Unit) {
                     val d = away()
                     val near = d.coerceIn(-1f, 1f)
                     cameraDistance = 9f * density
-                    rotationY = near * 62f
+                    rotationY = near * 56f
                     // Side cases overlap like records in a crate.
                     translationX = d * travel * .64f - near * travel * .06f
                     val s = 1f - near.absoluteValue * .2f
@@ -216,9 +220,9 @@ fun Flow(tracks: List<Track>, playing: String?, onPlay: (Int) -> Unit) {
                 Box(
                     Modifier.padding(top = 3.dp, start = 2.dp, end = 2.dp).fillMaxWidth().height(40.dp).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen; clip = true }.drawWithContent {
                         drawContent()
-                        drawRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .3f), Color.Transparent)), blendMode = BlendMode.DstIn)
+                        drawRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .22f), Color.Transparent)), blendMode = BlendMode.DstIn)
                     },
-                ) { Art(track.art, Modifier.padding(start = 17.dp).fillMaxWidth().aspectRatio(1f).graphicsLayer { scaleY = -1f }) }
+                ) { Art(track.art, Modifier.padding(start = 12.dp).fillMaxWidth().aspectRatio(1f).graphicsLayer { scaleY = -1f }) }
             }
         }
     }
@@ -235,6 +239,7 @@ fun Web(artists: List<Artist>, modifier: Modifier = Modifier, onOpen: (Artist) -
     val shown = artists.take(7)
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val view = androidx.compose.ui.platform.LocalView.current
     var room by remember { mutableStateOf(IntSize.Zero) }
     val spots = listOf(Offset(.5f, .13f), Offset(.24f, .36f), Offset(.72f, .4f), Offset(.38f, .62f), Offset(.8f, .67f), Offset(.2f, .86f), Offset(.62f, .88f))
     val pulls = remember(shown.map { it.id }) { shown.map { Animatable(Offset.Zero, Offset.VectorConverter) } }
@@ -253,9 +258,9 @@ fun Web(artists: List<Artist>, modifier: Modifier = Modifier, onOpen: (Artist) -
                 val halves = sizes.map { Offset(it.value.width / 2f, it.value.height / 2f) }
                 val links = shown.indices.drop(1).flatMap { i -> if (i >= 3) listOf(i to i - 1, i to i - 2) else listOf(i to 0) }
                 val edge = contour(size, 5.dp.toPx(), at, halves, links, 1.dp.toPx(), listOf(0f, -6.5.dp.toPx()))
-                drawPath(edge[0], Ink.Glow.copy(alpha = .16f), style = Stroke(6.dp.toPx(), cap = StrokeCap.Round))
-                drawPath(edge[0], Ink.Glow, style = Stroke(1.7.dp.toPx(), cap = StrokeCap.Round))
-                drawPath(edge[1], Ink.Glow.copy(alpha = .42f), style = Stroke(1.dp.toPx(), cap = StrokeCap.Round))
+                drawPath(edge[0], Brush.linearGradient(Ink.skin.spectrum.drop(1)), alpha = .22f, style = Stroke(8.dp.toPx(), cap = StrokeCap.Round))
+                drawPath(edge[0], Brush.linearGradient(Ink.skin.spectrum.drop(1)), style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+                drawPath(edge[1], Ink.Glow.copy(alpha = .22f), style = Stroke(1.dp.toPx(), cap = StrokeCap.Round))
             }
             shown.forEachIndexed { i, artist ->
                 Text(
@@ -263,15 +268,23 @@ fun Web(artists: List<Artist>, modifier: Modifier = Modifier, onOpen: (Artist) -
                     Modifier.offset { val p = home(i) + pulls[i].value; IntOffset((p.x - sizes[i].value.width / 2f).roundToInt(), (p.y - sizes[i].value.height / 2f).roundToInt()) }
                         .onSizeChanged { sizes[i].value = it }.widthIn(max = 190.dp)
                         .pointerInput(artist.id) {
-                            detectDragGestures(onDragEnd = { scope.launch { pulls[i].animateTo(Offset.Zero, spring(.32f, 130f)) } }, onDragCancel = { scope.launch { pulls[i].animateTo(Offset.Zero) } }) { change, by ->
-                                change.consume()
-                                scope.launch { pulls[i].snapTo(pulls[i].value + by) }
-                                // Neighbours get tugged along.
-                                pulls.forEachIndexed { j, p -> if (j != i) scope.launch { p.animateTo(pulls[i].value * .16f, spring(.5f, 200f)) } }
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                // Sideways picks a name up. Up and down still scrolls the page.
+                                val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ -> change.consume() } ?: return@awaitEachGesture
+                                view.tick()
+                                drag(start.id) { change ->
+                                    val by = change.positionChange()
+                                    change.consume()
+                                    scope.launch { pulls[i].snapTo(pulls[i].value + by) }
+                                    // Neighbours get tugged along.
+                                    pulls.forEachIndexed { j, p -> if (j != i) scope.launch { p.animateTo(pulls[i].value * .16f, spring(.5f, 200f)) } }
+                                }
+                                pulls.forEach { p -> scope.launch { p.animateTo(Offset.Zero, spring(.32f, 130f)) } }
                             }
                         }
                         .clickable(remember { MutableInteractionSource() }, null, onClickLabel = "Open artist") { onOpen(artist) }.padding(horizontal = 20.dp, vertical = 14.dp),
-                    Ink.Glow, style = Type.Mono, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    Ink.Glow, style = Type.Lit, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
         }

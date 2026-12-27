@@ -1,7 +1,13 @@
 package app.stratos.ui
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.view.HapticFeedbackConstants
+import android.view.View
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -11,7 +17,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,10 +29,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -42,152 +51,197 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import app.stratos.StratosApp
+import kotlin.math.abs
+import kotlin.math.max
 import kotlin.random.Random
 
-/** Bead-blasted metal: single-pixel speckle, too fine to read as a pattern. */
+/** Which way the phone leans, -1 to 1 each way. Surfaces read it while drawing, so light slides over them as it moves. */
+object Tilt {
+    var x by mutableFloatStateOf(0f)
+    var y by mutableFloatStateOf(0f)
+}
+
+@Composable
+fun TiltSensor(on: Boolean) {
+    val context = LocalContext.current
+    LifecycleResumeEffect(on) {
+        val sensors = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        val gravity = if (on) sensors.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) else null
+        val listener = object : SensorEventListener {
+            var sx = 0f; var sy = 0f
+            override fun onSensorChanged(e: SensorEvent) {
+                sx += ((e.values[0] / 9.81f).coerceIn(-1f, 1f) - sx) * .18f
+                sy += ((e.values[1] / 9.81f - .7f).coerceIn(-1f, 1f) - sy) * .18f
+                // Ignore a hand's tremor, so a phone held still draws nothing.
+                if (abs(sx - Tilt.x) > .012f) Tilt.x = sx
+                if (abs(sy - Tilt.y) > .012f) Tilt.y = sy
+            }
+            override fun onAccuracyChanged(s: Sensor?, a: Int) = Unit
+        }
+        if (gravity != null) sensors.registerListener(listener, gravity, SensorManager.SENSOR_DELAY_UI) else { Tilt.x = 0f; Tilt.y = 0f }
+        onPauseOrDispose { sensors.unregisterListener(listener) }
+    }
+}
+
+/** A tick under the finger, unless they've turned those off. */
+fun View.tick(kind: Int = HapticFeedbackConstants.CLOCK_TICK) {
+    if (StratosApp.graph.prefs.settings.value.haptics) performHapticFeedback(kind)
+}
+
+/** Barely-there texture. It gives soft-touch plastic some tooth and keeps long gradients from banding. */
 private val grain by lazy {
     val size = 256
     val random = Random(7)
-    val pixels = IntArray(size * size) { val v = random.nextFloat() - .5f; ((kotlin.math.abs(v) * 34).toInt() shl 24) or (if (v > 0) 0xFFFFFF else 0) }
+    val pixels = IntArray(size * size) { val v = random.nextFloat() - .5f; ((abs(v) * 13).toInt() shl 24) or (if (v > 0) 0xFFFFFF else 0) }
     ShaderBrush(ImageShader(Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888).asImageBitmap(), TileMode.Repeated, TileMode.Repeated))
 }
 
-/** The moulded body everything is mounted on. */
+/** What everything sits on. In black mode it's nothing at all, so those pixels stay off. */
 fun Modifier.body(): Modifier = drawBehind {
+    if (Ink.skin.black) return@drawBehind drawRect(Color.Black)
     drawRect(Brush.verticalGradient(listOf(Ink.skin.top, Ink.skin.bottom)))
     drawRect(grain)
 }
 
-private fun DrawScope.round(color: Color, inset: Float, radius: Float, dy: Float = 0f) =
-    drawRoundRect(color, Offset(inset, inset + dy), Size(size.width - inset * 2, size.height - inset * 2), CornerRadius((radius - inset).coerceAtLeast(0f)))
-
 /** A soft shadow built from a few stacked shapes, so it looks the same on every Android version. */
 fun DrawScope.shadow(area: Rect, radius: Float, spread: Float, drop: Float, strength: Float) {
-    for (i in 5 downTo 1) {
-        val grow = spread * i / 5
-        drawRoundRect(Color.Black.copy(alpha = strength / 5), Offset(area.left - grow, area.top - grow + drop), Size(area.width + grow * 2, area.height + grow * 2), CornerRadius(radius + grow))
+    if (Ink.skin.black) return
+    for (i in 6 downTo 1) {
+        val grow = spread * i / 6
+        drawRoundRect(Color.Black.copy(alpha = strength / 6), Offset(area.left - grow, area.top - grow + drop), Size(area.width + grow * 2, area.height + grow * 2), CornerRadius(radius + grow))
     }
 }
 
-/** A dip in the body: dark lip above, light catching the lip below. */
-fun Modifier.well(radius: Dp = 8.dp, fill: Color? = null): Modifier = drawBehind { drawWell(radius.toPx(), fill ?: Ink.Well) }
-
-fun DrawScope.drawWell(r: Float, fill: Color) {
+/** Light gathering along the rim of something solid, fading as it goes round. */
+fun DrawScope.rim(r: Float, strength: Float = 1f, at: Offset = Offset.Zero, area: Size = size) {
     val hair = 1.dp.toPx()
-    drawRoundRect(Color.White.copy(alpha = if (Ink.skin.light) .75f else .13f), Offset(0f, hair * 1.3f), size, CornerRadius(r))
-    drawRoundRect(lerp(fill, Color.Black, .32f), Offset.Zero, size, CornerRadius(r))
-    drawRoundRect(fill, Offset(hair, hair * 1.6f), Size(size.width - hair * 2, size.height - hair * 2.4f), CornerRadius(r - hair))
-    drawRoundRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = .16f), 1f to Color.Transparent, endY = 9.dp.toPx()), Offset(hair, hair * 1.6f), Size(size.width - hair * 2, size.height - hair * 2.4f), CornerRadius(r - hair))
+    val a = (if (Ink.skin.light) .95f else if (Ink.skin.black) .15f else .13f) * strength
+    drawRoundRect(
+        Brush.linearGradient(listOf(Color.White.copy(alpha = a), Color.White.copy(alpha = a * .22f), Color.White.copy(alpha = a * .4f)), at + Offset(area.width * (.3f - Tilt.x * .3f), 0f), at + Offset(area.width * (.7f + Tilt.x * .3f), area.height)),
+        at + Offset(hair / 2, hair / 2), Size(area.width - hair, area.height - hair), CornerRadius(r - hair / 2), style = Stroke(hair),
+    )
 }
 
-/** Black glass set into the body. Whatever is inside reads as light. */
+/** A raised card. */
+fun Modifier.panel(radius: Dp = 22.dp, fill: Color? = null): Modifier = drawBehind { drawPanel(radius.toPx(), fill ?: Ink.Panel) }
+
+fun DrawScope.drawPanel(r: Float, fill: Color) {
+    shadow(Rect(Offset.Zero, size), r, 12.dp.toPx(), 5.dp.toPx(), if (Ink.skin.light) .09f else .26f)
+    drawRoundRect(fill, cornerRadius = CornerRadius(r))
+    drawRoundRect(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (Ink.skin.light) .6f else .035f), Color.Transparent), endY = 90.dp.toPx()), cornerRadius = CornerRadius(r))
+    rim(r, .7f)
+}
+
+@Composable
+fun Panel(modifier: Modifier = Modifier, radius: Dp = 22.dp, content: @Composable ColumnScope.() -> Unit) =
+    Column(modifier.fillMaxWidth().padding(horizontal = Gutter).panel(radius).clip(RoundedCornerShape(radius)), content = content)
+
+/** Pressed into the surface. */
+fun Modifier.well(radius: Dp = 14.dp, fill: Color? = null): Modifier = drawBehind { drawWell(radius.toPx(), fill ?: Ink.Well) }
+
+fun DrawScope.drawWell(r: Float, fill: Color) {
+    drawRoundRect(fill, cornerRadius = CornerRadius(r))
+    drawRoundRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = if (Ink.skin.light) .09f else .3f), Color.Transparent), endY = 14.dp.toPx()), cornerRadius = CornerRadius(r))
+    val hair = 1.dp.toPx()
+    drawRoundRect(Brush.verticalGradient(listOf(Color.Transparent, Color.White.copy(alpha = if (Ink.skin.light) .9f else if (Ink.skin.black) .13f else .07f))), Offset(hair / 2, hair / 2), Size(size.width - hair, size.height - hair), CornerRadius(r), style = Stroke(hair))
+}
+
+/** Black glass. Whatever is inside reads as light. */
 val LocalLit = compositionLocalOf { false }
 val textColor @Composable get() = if (LocalLit.current) Ink.Glow else Ink.Text
 val softColor @Composable get() = if (LocalLit.current) Ink.GlowSoft else Ink.Soft
 
 @Composable
-fun Glass(modifier: Modifier = Modifier, radius: Dp = 10.dp, align: Alignment = Alignment.TopStart, content: @Composable BoxScope.() -> Unit) = Box(
-    modifier.drawBehind {
-        val r = radius.toPx(); val hair = 1.dp.toPx()
-        drawRoundRect(Color.White.copy(alpha = if (Ink.skin.light) .8f else .16f), Offset(0f, hair * 1.5f), size, CornerRadius(r))
-        drawRoundRect(lerp(Ink.skin.bottom, Color.Black, if (Ink.skin.light) .55f else .8f), Offset.Zero, size, CornerRadius(r))
-    }.padding(2.dp).clip(RoundedCornerShape(radius - 2.dp)).drawWithContent {
+fun Glass(modifier: Modifier = Modifier, radius: Dp = 18.dp, align: Alignment = Alignment.TopStart, content: @Composable BoxScope.() -> Unit) = Box(
+    modifier.clip(RoundedCornerShape(radius)).drawWithContent {
         drawRect(Ink.Glass)
         drawContent()
-        // Shade under the top lip, then a raked reflection.
-        drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = if (Ink.skin.glassLight) .14f else .5f), 1f to Color.Transparent, endY = 7.dp.toPx()))
-        val sheen = Color.White.copy(alpha = if (Ink.skin.glassLight) .35f else .055f)
-        drawRect(Brush.linearGradient(0f to sheen, .42f to sheen.copy(alpha = sheen.alpha * .35f), .425f to Color.Transparent, start = Offset.Zero, end = Offset(size.width * .75f, size.height.coerceAtLeast(size.width * .35f))))
+        rim(radius.toPx(), if (Ink.skin.light) .16f else .8f)
     },
     align,
 ) { CompositionLocalProvider(LocalLit provides true, LocalContentColor provides Ink.Glow) { content() } }
 
-/** A small indicator lamp. */
+/** A point of light. */
 fun DrawScope.lamp(at: Offset, on: Float, radius: Float = 2.4.dp.toPx(), color: Color = Ink.Needle) {
-    drawCircle(Color.Black.copy(alpha = .35f), radius * 1.35f, at)
-    drawCircle(lerp(lerp(color, Color.Black, .68f), color, on), radius, at)
-    if (on > 0) {
-        drawCircle(Brush.radialGradient(listOf(color.copy(alpha = .5f * on), Color.Transparent), at, radius * 4), radius * 4, at)
-        drawCircle(Color.White.copy(alpha = .65f * on), radius * .38f, at + Offset(-radius * .25f, -radius * .3f))
-    }
+    drawCircle(Brush.radialGradient(listOf(color.copy(alpha = .45f * on), Color.Transparent), at, radius * 4.5f), radius * 4.5f, at)
+    drawCircle(lerp(lerp(color, Color.Black, .6f), color, on), radius, at)
 }
 
-enum class Finish { Plain, Dark }
+enum class Finish { Plain, Bright }
 
-/** Draws a keycap standing [1 - press] out of its socket. */
-fun DrawScope.keycap(press: Float, r: Float, finish: Finish = Finish.Plain) {
-    val hair = 1.dp.toPx()
+/**
+ * A soft gel key. [press] sinks it, [on] lights it from underneath.
+ */
+fun DrawScope.keycap(press: Float, r: Float, finish: Finish = Finish.Plain, on: Float = 0f, area: Rect = Rect(Offset.Zero, size)) {
     val light = Ink.skin.light
-    var top = Ink.skin.keyTop; var bottom = Ink.skin.keyBottom
-    if (finish == Finish.Dark) { top = if (light) Color(0xFF3A3D3F) else Ink.skin.glow; bottom = if (light) Color(0xFF17191A) else lerp(Ink.skin.glow, Color.Black, .22f); if (Ink.skin.id == "cobalt") { top = Color(0xFF4A66EC); bottom = Color(0xFF2239B4) } }
-    // Socket
-    drawRoundRect(Color.White.copy(alpha = if (light) .7f else .12f), Offset(0f, hair * 1.2f), size, CornerRadius(r))
-    drawRoundRect(lerp(Ink.skin.bottom, Color.Black, if (light) .36f else .62f), Offset.Zero, size, CornerRadius(r))
-    val inset = hair * 1.5f
-    val lift = hair * 2.6f * (1 - press)
-    val cap = Size(size.width - inset * 2, size.height - inset * 2 - hair * 2.6f)
-    val at = Offset(inset, inset + hair * 2.6f - lift)
-    // Side wall, then the face
-    drawRoundRect(lerp(bottom, Color.Black, .34f), Offset(inset, inset + hair * 2.6f), cap, CornerRadius(r - inset))
-    drawRoundRect(Brush.verticalGradient(listOf(lerp(top, Color.Black, press * .16f), lerp(bottom, Color.Black, press * .12f)), at.y, at.y + cap.height), at, cap, CornerRadius(r - inset))
-    drawRoundRect(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (finish == Finish.Dark && light) .3f else if (light) .95f else .28f), Color.White.copy(alpha = .02f)), at.y, at.y + cap.height * .7f), at + Offset(hair / 2, hair / 2), Size(cap.width - hair, cap.height - hair), CornerRadius(r - inset), style = Stroke(hair))
+    val bright = finish == Finish.Bright
+    val top = if (!bright) Ink.skin.keyTop else if (light) Color(0xFF34363D) else Color.White
+    val bottom = if (!bright) Ink.skin.keyBottom else if (light) Color(0xFF131419) else Color(0xFFD9DBE3)
+    val up = 1 - press
+    shadow(area, r, 6.dp.toPx() * up + 1f, 3.dp.toPx() * up, if (light) .13f else .3f)
+    val corner = CornerRadius(r)
+    drawRoundRect(Brush.verticalGradient(listOf(lerp(top, bottom, press * .7f), lerp(bottom, Color.Black, press * (if (light) .06f else .2f))), area.top, area.bottom), area.topLeft, area.size, corner)
+    // One broad, soft light above. It slides as the phone tilts.
+    val sheen = if (bright) (if (light) .14f else .0f) else if (light) .9f else .1f
+    if (sheen > 0) drawRoundRect(Brush.radialGradient(listOf(Color.White.copy(alpha = sheen * (.4f + .6f * up)), Color.Transparent), Offset(area.center.x - Tilt.x * area.width * .5f, area.top - area.height * .15f), max(area.width * .7f, area.height * .8f)), area.topLeft, area.size, corner)
+    if (on > 0) drawRoundRect(Brush.radialGradient(listOf(Ink.Needle.copy(alpha = (if (light) .26f else .36f) * on), Color.Transparent), Offset(area.center.x, area.bottom + area.height * .1f), max(area.width * .62f, area.height * .85f)), area.topLeft, area.size, corner)
+    rim(r, if (bright) .5f else 1f, area.topLeft, area.size)
+}
+
+/** The little bar on keys that stay on. */
+fun DrawScope.bar(on: Float, y: Float = size.height - 6.dp.toPx(), x: Float = size.width / 2) {
+    val w = (7 + 7 * on).dp.toPx(); val h = 2.5.dp.toPx()
+    drawRoundRect(lerp(Ink.Faint.copy(alpha = .4f), Ink.Needle, on), Offset(x - w / 2, y - h / 2), Size(w, h), CornerRadius(1.dp.toPx()))
 }
 
 /**
- * A moulded key. It travels when pressed and clicks under your finger.
- * [lamp] adds an indicator: null for none, otherwise whether it's lit.
+ * A key you can press. It sinks under your finger and springs back.
+ * [lamp] is for keys that stay on: null for none, otherwise whether it's lit.
  */
 @Composable
 fun Key(
-    label: String, modifier: Modifier = Modifier, lamp: Boolean? = null, finish: Finish = Finish.Plain, radius: Dp = 7.dp,
+    label: String, modifier: Modifier = Modifier, lamp: Boolean? = null, finish: Finish = Finish.Plain, radius: Dp = 14.dp,
     enabled: Boolean = true, role: Role = Role.Button, onClick: () -> Unit, content: @Composable BoxScope.() -> Unit,
 ) {
     val touch = remember { MutableInteractionSource() }
     val held by touch.collectIsPressedAsState()
-    val press by animateFloatAsState(if (held) 1f else 0f, if (held) tween(40) else spring(.5f, 900f), label = "press")
-    val lit by animateFloatAsState(if (lamp == true) 1f else 0f, tween(160), label = "lamp")
+    val press by animateFloatAsState(if (held) 1f else 0f, if (held) tween(50) else spring(.38f, 650f), label = "press")
+    val lit by animateFloatAsState(if (lamp == true) 1f else 0f, tween(220), label = "lamp")
     Click(held)
     Box(
-        modifier.graphicsLayer { alpha = if (enabled) 1f else .5f }
+        modifier.graphicsLayer { alpha = if (enabled) 1f else .45f; val s = 1f - press * .045f; scaleX = s; scaleY = s }
             .drawBehind {
-                keycap(press.coerceIn(0f, 1f), radius.toPx(), finish)
-                if (lamp != null) lamp(Offset(size.width / 2, 8.5.dp.toPx() + 2.dp.toPx() * press), lit)
+                keycap(press.coerceIn(0f, 1f), radius.toPx(), finish, lit)
+                if (lamp != null) bar(lit)
             }
             .clickable(touch, null, enabled, role = role, onClickLabel = label, onClick = onClick).semantics { contentDescription = label },
         Alignment.Center,
     ) {
-        val color = if (finish == Finish.Dark) (if (Ink.skin.light) Color.White else Color.Black) else Ink.Text
-        CompositionLocalProvider(LocalContentColor provides color, LocalLit provides false) {
-            Box(Modifier.graphicsLayer { translationY = (press - .55f) * 2.4.dp.toPx() }, Alignment.Center, content = content)
-        }
+        val color = if (finish == Finish.Bright) (if (Ink.skin.light) Color.White else Color(0xFF0C0C10)) else lerp(Ink.Text, Ink.Needle, lit)
+        CompositionLocalProvider(LocalContentColor provides color, LocalLit provides false) { Box(contentAlignment = Alignment.Center, content = content) }
     }
 }
 
 @Composable
 fun Click(held: Boolean) {
     val view = LocalView.current
-    LaunchedEffect(held) { if (held) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
+    LaunchedEffect(held) { if (held) view.tick(HapticFeedbackConstants.VIRTUAL_KEY) }
 }
 
 @Composable
-fun IconKey(@DrawableRes icon: Int, label: String, modifier: Modifier = Modifier, lamp: Boolean? = null, size: Dp = 44.dp, glyph: Dp = 21.dp, finish: Finish = Finish.Plain, enabled: Boolean = true, onClick: () -> Unit) =
-    Key(label, modifier.size(size), lamp, finish, enabled = enabled, onClick = onClick) { Glyph(icon, Modifier.padding(top = if (lamp != null) 7.dp else 0.dp), LocalContentColor.current, glyph) }
+fun IconKey(@DrawableRes icon: Int, label: String, modifier: Modifier = Modifier, lamp: Boolean? = null, size: Dp = 46.dp, glyph: Dp = 21.dp, finish: Finish = Finish.Plain, enabled: Boolean = true, onClick: () -> Unit) =
+    Key(label, modifier.size(size), lamp, finish, enabled = enabled, onClick = onClick) { Glyph(icon, Modifier.padding(bottom = if (lamp != null) 5.dp else 0.dp), LocalContentColor.current, glyph) }
 
-/** Corner marks around a readout. */
-fun DrawScope.brackets(color: Color, arm: Float = 9.dp.toPx(), inset: Float = 0f) {
-    val w = size.width - inset; val h = size.height - inset; val t = 1.2.dp.toPx()
-    for ((x, y, dx, dy) in listOf(listOf(inset, inset, 1f, 1f), listOf(w, inset, -1f, 1f), listOf(inset, h, 1f, -1f), listOf(w, h, -1f, -1f))) {
-        drawLine(color, Offset(x, y), Offset(x + arm * dx, y), t); drawLine(color, Offset(x, y), Offset(x, y + arm * dy), t)
-    }
-}
-
-/** Colour at [v] (0..1) along the fitted faceplate's spectrum. */
+/** Colour at [v] (0..1) along the current spectrum. */
 fun heat(v: Float): Color {
     val s = Ink.skin.spectrum
     val x = v.coerceIn(0f, 1f) * (s.size - 1)

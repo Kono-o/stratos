@@ -10,6 +10,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.nativeCanvas
@@ -103,6 +104,20 @@ fun rememberTint(art: String?): Int? {
         }
     }
     return tint
+}
+
+/** A cover's colour as light on a wall: richer than its average, and never murky. */
+@Composable
+fun rememberWall(art: String?): androidx.compose.ui.graphics.Color {
+    val tint = rememberTint(art) ?: return androidx.compose.ui.graphics.Color.Transparent
+    return remember(tint) {
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(tint, hsv)
+        // Greys stay grey instead of being pushed to some arbitrary hue.
+        if (hsv[1] > .1f) hsv[1] = (hsv[1] * 1.7f).coerceIn(.45f, .8f)
+        hsv[2] = hsv[2].coerceIn(.55f, .85f)
+        androidx.compose.ui.graphics.Color(android.graphics.Color.HSVToColor(hsv))
+    }
 }
 
 private val brush = Paint().apply { strokeCap = Paint.Cap.SQUARE; style = Paint.Style.STROKE }

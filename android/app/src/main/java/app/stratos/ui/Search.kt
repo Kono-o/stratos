@@ -1,12 +1,7 @@
 package app.stratos.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,12 +9,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.text.KeyboardActions
@@ -29,6 +27,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -63,7 +64,7 @@ fun SearchScreen(padding: PaddingValues) {
             shell.query, { shell.query = it }, "Songs, artists, albums or people", Modifier.padding(horizontal = Gutter), R.drawable.ic_search,
             KeyboardOptions(imeAction = ImeAction.Search, capitalization = KeyboardCapitalization.None),
             KeyboardActions(onSearch = { focus.clearFocus(); shell.graph.prefs.addSearch(query) }),
-        ) { if (shell.query.isNotEmpty()) IconButton(R.drawable.ic_close, "Clear search", tint = Ink.GlowSoft, size = 20.dp) { shell.query = "" } }
+        ) { if (shell.query.isNotEmpty()) IconButton(R.drawable.ic_close, "Clear search", tint = Ink.Soft, size = 20.dp) { shell.query = "" } }
         val bottom = PaddingValues(bottom = padding.calculateBottomPadding())
         val results = shell.results
         if (query.length < 2) Browse(bottom) else if (results != null) Results(results, bottom) else RowPlaceholders()
@@ -74,12 +75,7 @@ fun SearchScreen(padding: PaddingValues) {
 private fun Browse(padding: PaddingValues) {
     val shell = LocalShell.current
     val searches = shell.graph.prefs.settings.watch(shell.graph.prefs.settings.value).searches
-    // Each genre is fronted by the artwork of whatever leads its chart this week.
-    val covers = load("genre covers", 6 * 3_600_000L) {
-        coroutineScope {
-            Audius.genres.map { g -> async { g to attempt { shell.catalog.trending(g).firstNotNullOfOrNull { it.art } } } }.associate { it.await() }
-        }
-    }.value.orEmpty()
+    val covers = genreCovers()
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
         if (searches.isNotEmpty()) {
@@ -97,7 +93,7 @@ private fun Browse(padding: PaddingValues) {
         item { SectionTitle("Browse by genre") }
         val rows = Audius.genres.chunked(3)
         items(rows.size, { rows[it].first() }) { i ->
-            Row(Modifier.padding(horizontal = Gutter - 2.dp).padding(bottom = 6.dp), Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.padding(horizontal = Gutter - 4.dp).padding(bottom = 10.dp), Arrangement.spacedBy(10.dp)) {
                 rows[i].forEach { genre -> Pad(genreName(genre), covers[genre], Modifier.weight(1f)) { shell.go(ChartRoute(genre)) } }
                 repeat(3 - rows[i].size) { Spacer(Modifier.weight(1f)) }
             }
@@ -108,11 +104,13 @@ private fun Browse(padding: PaddingValues) {
 
 /** A pad, like on a drum machine, with a window onto whatever leads that chart this week. */
 @Composable
-private fun Pad(name: String, art: String?, modifier: Modifier, onClick: () -> Unit) = Key(name, modifier.aspectRatio(.93f), radius = 9.dp, onClick = onClick) {
-    Column(Modifier.fillMaxSize().padding(start = 9.dp, end = 9.dp, top = 12.dp, bottom = 5.dp)) {
-        Glass(Modifier.fillMaxWidth().weight(1f), 6.dp) { DotPicture(art, 30, 22, Modifier.fillMaxSize()) }
-        Text(name, Modifier.padding(top = 7.dp, start = 1.dp), style = Type.Tile.copy(fontSize = Type.Tile.fontSize * .92f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
+private fun Pad(name: String, art: String?, modifier: Modifier, onClick: () -> Unit) =
+    Key(name, modifier.aspectRatio(.9f), radius = 24.dp, onClick = onClick) { PadFace(name, art) }
+
+@Composable
+fun PadFace(name: String, art: String?, on: Boolean = false) = Column(Modifier.fillMaxSize().padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 12.dp)) {
+    Glass(Modifier.fillMaxWidth().weight(1f), 17.dp) { DotPicture(art, 28, 24, Modifier.fillMaxSize()) }
+    Text(name, Modifier.padding(top = 9.dp, start = 4.dp, end = 4.dp), if (on) Ink.Needle else Ink.Text, style = Type.Tab, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable
@@ -121,7 +119,7 @@ private fun Results(r: SearchResults, padding: PaddingValues) {
     val now = shell.player.now.watch(shell.player.now.value)
     val session = shell.cloud.session.watch(null)
     val people = if (session != null) load("people:${r.query}", 60_000) { shell.cloud.people(r.query) } else null
-    val saved = shell.library.downloads.watch(emptyList()).filter { it.state == "done" }.map { it.trackId }.toSet()
+    val saved = shell.library.keep("downloads") { shell.library.downloads }.watch(null).orEmpty().filter { it.state == "done" }.map { it.trackId }.toSet()
 
     fun LazyListScope.songs(list: List<Track>, prefix: String, queue: List<Track> = list) = items(list.size, { "$prefix ${list[it].id}" }) { i ->
         TrackRow(list[i], playing = now.track?.id == list[i].id, saved = list[i].id in saved, onMore = { shell.sheet = Sheet.TrackMenu(list[i]) }) {
@@ -152,7 +150,7 @@ private fun Results(r: SearchResults, padding: PaddingValues) {
                     }
                     if (r.albums.isNotEmpty()) item("albums") {
                         SectionTitle("Albums and playlists", action = "See all".takeIf { r.albums.size > 4 }) { shell.searchTab = 2 }
-                        Cases(r.albums.take(12))
+                        Cases(r.albums.take(12), "found")
                     }
                 }
                 1 -> songs(r.library + songs, "all")
@@ -162,7 +160,7 @@ private fun Results(r: SearchResults, padding: PaddingValues) {
                 }
                 3 -> items(r.artists.size, { r.artists[it].id }) { i ->
                     val a = r.artists[i]
-                    ListRow(a.name, if (a.followers > 0) count(a.followers, "follower") else "Artist", null, { shell.go(ArtistRoute(a.id)) }) { m -> Glass(m, 7.dp) { DotPicture(a.art, 30, 30, Modifier.fillMaxSize()) } }
+                    ListRow(a.name, if (a.followers > 0) count(a.followers, "follower") else "Artist", null, { shell.go(ArtistRoute(a.id)) }) { m -> Glass(m, 16.dp) { DotPicture(a.art, 30, 30, Modifier.fillMaxSize()) } }
                 }
                 4 -> when {
                     session == null -> item { Notice("Find your friends", "Sign in to look people up and follow their playlists.", action = "Sign in") { shell.go(AuthRoute()) } }
@@ -194,12 +192,12 @@ fun sourceLabel(id: String) = app.stratos.data.sourceName(id)
 
 @Composable
 private fun TopResult(title: String, detail: String, art: String?, portrait: Boolean, playing: Boolean = false, onClick: () -> Unit) =
-    Glass(Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 16.dp).height(132.dp).clickable(onClick = onClick), 12.dp) {
+    Glass(Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 16.dp).height(140.dp).clickable(onClick = onClick), 26.dp) {
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
             DotPicture(art, 44, 44, Modifier.fillMaxHeight().aspectRatio(1f))
             Column(Modifier.weight(1f).padding(14.dp)) {
-                Text(title, color = Ink.Glow, style = Type.dots(25), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(detail, Modifier.padding(top = 5.dp), Ink.GlowSoft, style = Type.Mono, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, color = Ink.Glow, style = Type.big(21), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(detail, Modifier.padding(top = 5.dp), Ink.GlowSoft, style = Type.Lit, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!portrait) Text(if (playing) "Playing" else "Tap to play", Modifier.padding(top = 2.dp), Ink.GlowSoft, style = Type.Figure)
             }
         }
@@ -224,15 +222,15 @@ fun PersonRow(person: Person) {
 
 /** People have no uploaded picture, so their initial is lit up on glass. */
 @Composable
-fun Initial(name: String, modifier: Modifier = Modifier, big: Boolean = false) = Glass(modifier, if (big) 12.dp else 7.dp, Alignment.Center) {
+fun Initial(name: String, modifier: Modifier = Modifier, big: Boolean = false) = Glass(modifier, if (big) 30.dp else 17.dp, Alignment.Center) {
     Canvas(Modifier.fillMaxSize()) {
         // Everyone's pattern comes from their own name.
         val seed = name.trim().lowercase().hashCode(); val n = 9; val cell = size.width / n
         for (r in 0 until n) for (c in 0 until n) {
             val bit = (seed * 31 + r * 7919 + minOf(c, n - 1 - c) * 104729).let { it xor (it ushr 13) } * 1274126177
             val v = ((bit ushr 16) and 7) / 7f
-            drawRect(heat(v * .75f).copy(alpha = .5f), Offset((c + .5f - .36f * v) * cell, (r + .5f - .36f * v) * cell), Size(cell * .72f * v, cell * .72f * v))
+            drawRoundRect(heat(v * .75f).copy(alpha = .55f), Offset((c + .5f - .38f * v) * cell, (r + .5f - .38f * v) * cell), Size(cell * .76f * v, cell * .76f * v), CornerRadius(cell * .2f * v))
         }
     }
-    Text(name.trim().take(1).uppercase(), color = Ink.Glow, style = Type.dots(if (big) 76 else 34))
+    Text(name.trim().take(1).uppercase(), color = Ink.Glow, style = Type.big(if (big) 50 else 23))
 }

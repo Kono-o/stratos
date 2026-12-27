@@ -1,6 +1,7 @@
 package app.stratos.ui
 
 import android.content.Intent
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,7 +14,9 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -22,21 +25,19 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -50,15 +51,12 @@ import app.stratos.source.MusicBrainz
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Bottom(onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) = ModalBottomSheet(
-    onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp), containerColor = Ink.Body, contentColor = Ink.Text,
+    onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp), containerColor = Ink.Panel, contentColor = Ink.Text,
     scrimColor = Color(0xB3000000), dragHandle = { Grip() },
 ) { Column(Modifier.verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding().padding(bottom = 16.dp), content = content) }
 
-/** Ridges to pull on. */
 @Composable
-private fun Grip() = Canvas(Modifier.padding(top = 12.dp, bottom = 14.dp).size(44.dp, 9.dp)) {
-    for (i in 0..2) { val y = i * 4.dp.toPx(); drawLine(Color.Black.copy(alpha = .4f), Offset(0f, y), Offset(size.width, y), 1.4.dp.toPx()); drawLine(Color.White.copy(alpha = if (Ink.skin.light) .8f else .2f), Offset(0f, y + 1.3.dp.toPx()), Offset(size.width, y + 1.3.dp.toPx()), 1.dp.toPx()) }
-}
+private fun Grip() = Canvas(Modifier.padding(top = 12.dp, bottom = 16.dp).size(38.dp, 5.dp)) { drawRoundRect(Ink.Faint.copy(alpha = .5f), cornerRadius = CornerRadius(2.dp.toPx())) }
 
 @Composable
 fun Sheets() {
@@ -86,14 +84,14 @@ private fun TrackMenu(sheet: Sheet.TrackMenu) {
     val shell = LocalShell.current
     val context = LocalContext.current
     val t = sheet.track
-    val liked = shell.library.likes.watch(emptyList()).any { it.id == t.id }
-    val saved = shell.library.downloads.watch(emptyList()).firstOrNull { it.trackId == t.id }
+    val liked = shell.library.keep("likes") { shell.library.likes }.watch(null).orEmpty().any { it.id == t.id }
+    val saved = shell.library.keep("downloads") { shell.library.downloads }.watch(null).orEmpty().firstOrNull { it.trackId == t.id }
     fun done(block: () -> Unit): () -> Unit = { shell.sheet = null; block() }
 
     Row(Modifier.padding(start = Gutter, end = Gutter, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-        JewelCase(t.art, Modifier.width(74.dp))
+        Art(t.art, Modifier.size(64.dp).clip(RoundedCornerShape(16.dp)))
         Column(Modifier.padding(start = 14.dp)) {
-            Text(t.title, style = Type.Tile, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(t.title, style = Type.Section, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text("${t.artist}, from ${t.source}", Modifier.padding(top = 3.dp), Ink.Soft, style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -127,11 +125,11 @@ private fun TrackMenu(sheet: Sheet.TrackMenu) {
 @Composable
 private fun AddTo(sheet: Sheet.AddTo) {
     val shell = LocalShell.current
-    val lists = shell.library.playlists.watch(emptyList())
+    val lists = shell.library.keep("playlists") { shell.library.playlists }.watch(null).orEmpty()
     Text("Add to playlist", Modifier.padding(horizontal = Gutter).padding(bottom = 10.dp), style = Type.Section)
-    ListRow("New playlist", "Start with ${count(sheet.tracks.size, "song")}", null, { shell.sheet = Sheet.NewPlaylist(sheet.tracks) }) { Box(it.well(8.dp), Alignment.Center) { Glyph(R.drawable.ic_add) } }
+    ListRow("New playlist", "Start with ${count(sheet.tracks.size, "song")}", null, { shell.sheet = Sheet.NewPlaylist(sheet.tracks) }) { Box(it.well(16.dp), Alignment.Center) { Glyph(R.drawable.ic_add) } }
     lists.forEach { p ->
-        ListRow(p.name, count(p.count, "song"), null, { shell.sheet = null; shell.act("Added to ${p.name}") { shell.library.addToPlaylist(p.id, sheet.tracks) } }) { Covers(p.covers, it.clip(RoundedCornerShape(4.dp))) }
+        ListRow(p.name, count(p.count, "song"), null, { shell.sheet = null; shell.act("Added to ${p.name}") { shell.library.addToPlaylist(p.id, sheet.tracks) } }) { Covers(p.covers, it.clip(RoundedCornerShape(16.dp))) }
     }
 }
 
@@ -152,7 +150,7 @@ private fun NewPlaylist(sheet: Sheet.NewPlaylist) {
 @Composable
 private fun EditPlaylist(id: String) {
     val shell = LocalShell.current
-    val row = remember(id) { shell.library.dao.playlist(id) }.watch(null) ?: return
+    val row = shell.library.keep("playlist $id") { shell.library.dao.playlist(id) }.watch(null) ?: return
     val session = shell.cloud.session.watch(null)
     var name by remember(row.id) { mutableStateOf(row.name) }
     var about by remember(row.id) { mutableStateOf(row.description) }
@@ -179,7 +177,7 @@ private fun AddMusic() {
     SettingRow("New playlist", icon = R.drawable.ic_playlist_add) { shell.sheet = Sheet.NewPlaylist() }
     SettingRow("Import audio files", "Copies them into Stratos so they always work offline", icon = R.drawable.ic_upload_file) { shell.importFiles() }
     SettingRow("Add from a link", "Recordings published under an open licence", icon = R.drawable.ic_link) { shell.sheet = Sheet.Link() }
-    SettingRow("Connect a music server", "Navidrome, Funkwhale and other Subsonic servers", icon = R.drawable.ic_dns) { shell.sheet = null; shell.go(SettingsRoute) }
+    SettingRow("Connect a music server", "Navidrome, Funkwhale and other Subsonic servers", icon = R.drawable.ic_dns) { shell.sheet = null; shell.go(SourcesRoute) }
 }
 
 @Composable
