@@ -5,23 +5,30 @@ import app.stratos.data.Track
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
-/** Internet Archive netlabels: complete releases published under open licences. */
+/**
+ * Internet Archive: netlabel releases published under open licences, and the Live Music Archive's
+ * concert recordings (which stream freely; only open-licence items may be saved).
+ */
 object Archive {
     private const val SITE = "https://archive.org"
+    private val DISC_TRACK = Regex("""d(\d+)t(\d+)""", RegexOption.IGNORE_CASE)
+    private val TRACK = Regex("""(?<![a-z])t(\d+)""", RegexOption.IGNORE_CASE)
 
     suspend fun search(q: String): List<Album> {
         val words = Regex("""[\p{L}\p{N}]+""").findAll(q).map { it.value }.toList()
         if (words.isEmpty()) return emptyList()
         val match = words.joinToString(" AND ") { "(title:$it OR creator:$it OR subject:$it)" }
-        return releases(match, 16)
+        val releases = releases("mediatype:audio AND collection:netlabels AND licenseurl:*creativecommons* AND ($match)", 16)
+        val concerts = releases("mediatype:etree AND collection:etree AND ($match)", 6)
+        return (releases + concerts).distinctBy { it.id }
     }
 
-    suspend fun popular() = releases("downloads:[20000 TO *]", 12)
+    suspend fun popular() = releases("mediatype:audio AND collection:netlabels AND licenseurl:*creativecommons* AND (downloads:[20000 TO *])", 12)
 
     private suspend fun releases(match: String, rows: Int): List<Album> = Http.json(
         url(
             "$SITE/advancedsearch.php",
-            "q" to "mediatype:audio AND collection:netlabels AND licenseurl:*creativecommons* AND ($match)",
+            "q" to match,
             "fl[]" to "identifier,title,creator,licenseurl,year",
             "sort[]" to "downloads desc", "rows" to "$rows", "output" to "json",
         ),
@@ -32,6 +39,17 @@ object Archive {
 
     private fun name(creator: JsonElement?) = creator.text ?: creator.items.firstOrNull().text ?: "Various artists"
     private fun art(id: String) = "$SITE/services/img/$id"
+
+    /** A recording's place in its release: the track field, or the disc and track in a concert file name. */
+    private fun order(file: JsonElement): Int {
+        file["track"].text?.substringBefore('/')?.toIntOrNull()?.let { return it }
+        val name = file["name"].text.orEmpty()
+        DISC_TRACK.find(name)?.let { m ->
+            return (m.groupValues[1].toIntOrNull() ?: 1) * 1000 + (m.groupValues[2].toIntOrNull() ?: 0)
+        }
+        TRACK.find(name)?.let { m -> return 1000 + (m.groupValues[1].toIntOrNull() ?: 0) }
+        return Int.MAX_VALUE
+    }
 
     suspend fun album(id: String): Pair<Album, List<Track>> = parse(id, Http.json(url("$SITE/metadata/$id")))
 
@@ -45,7 +63,7 @@ object Archive {
             // An item holds several encodings of each recording. Group them by the original and keep one.
             .groupBy { (it["original"].text ?: it["name"].text.orEmpty()).substringBeforeLast('.') }
             .values.map { encodings -> encodings.minBy { rank.indexOf(it["format"].text) } }
-            .sortedWith(compareBy({ it["track"].text?.substringBefore('/')?.toIntOrNull() ?: 999 }, { it["name"].text }))
+            .sortedWith(compareBy({ order(it) }, { it["name"].text }))
             .mapNotNull { f ->
                 val file = f["name"].text ?: return@mapNotNull null
                 Track(

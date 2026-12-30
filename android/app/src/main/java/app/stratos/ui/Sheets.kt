@@ -175,7 +175,7 @@ private fun AddMusic() {
     Text("Add music", Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp), style = Type.Section)
     SettingRow("New playlist", icon = R.drawable.ic_playlist_add) { shell.sheet = Sheet.NewPlaylist() }
     SettingRow("Import audio files", "Copies them into Stratos so they always work offline", icon = R.drawable.ic_upload_file) { shell.importFiles() }
-    SettingRow("Add from a link", "YouTube, or recordings published under an open licence", icon = R.drawable.ic_link) { shell.sheet = Sheet.Link() }
+    SettingRow("Add from a link", "A YouTube video, album or playlist, or a recording under an open licence", icon = R.drawable.ic_link) { shell.sheet = Sheet.Link() }
     SettingRow("Connect a music server", "Navidrome, Funkwhale and other Subsonic servers", icon = R.drawable.ic_dns) { shell.sheet = null; shell.go(SourcesRoute) }
 }
 
@@ -186,21 +186,30 @@ private fun AddLink(start: String) {
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     val session = shell.cloud.session.watch(null)
+    val video = remember(link) { YouTube.videoId(link) }
+    val playlist = remember(link) { video == null && YouTube.playlistId(link) != null }
     Column(Modifier.padding(horizontal = Gutter), Arrangement.spacedBy(14.dp)) {
         Text("Add from a link", style = Type.Section)
-        Text("Paste a YouTube link to play and save that video. Pages from Wikimedia Commons, the Internet Archive and other sites work too when the uploader gave the recording a Creative Commons or public domain licence.", color = Ink.Soft, style = Type.Body)
-        val youtube = remember(link) { YouTube.videoId(link) != null }
+        Text("Paste a YouTube video, album or playlist link to play and save it. Pages from Wikimedia Commons, the Internet Archive and other sites work too when the uploader gave the recording a Creative Commons or public domain licence.", color = Ink.Soft, style = Type.Body)
         Field(link, { link = it.trim() }, "https://", keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri))
         problem?.let { Text(it, style = Type.Body) }
-        if (session == null && !youtube) return@Column Action("Sign in to add links from other sites", Modifier.fillMaxWidth()) { shell.sheet = null; shell.go(AuthRoute()) }
+        if (session == null && video == null && !playlist) return@Column Action("Sign in to add links from other sites", Modifier.fillMaxWidth()) { shell.sheet = null; shell.go(AuthRoute()) }
         Action(if (busy) "Looking it up" else "Add to library", Modifier.fillMaxWidth(), enabled = link.startsWith("https://") && !busy) {
             busy = true; problem = null
             shell.scope.launchCatching({ problem = explain(it); busy = false }) {
-                val (track) = shell.catalog.resolve(link)
-                shell.library.setLiked(track, true)
-                shell.sheet = null
-                shell.libraryTab = 1
-                shell.graph.say("Added ${track.title}")
+                if (playlist) {
+                    val (album) = shell.catalog.linkAlbum(link)
+                    shell.library.setSaved(album, true)
+                    shell.sheet = null
+                    shell.open(album)
+                    shell.graph.say("Added ${album.title}")
+                } else {
+                    val (track) = shell.catalog.resolve(link)
+                    shell.library.setLiked(track, true)
+                    shell.sheet = null
+                    shell.libraryTab = 1
+                    shell.graph.say("Added ${track.title}")
+                }
             }
         }
     }

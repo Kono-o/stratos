@@ -48,6 +48,7 @@ class Catalog(private val library: Library, private val prefs: Prefs) {
         val jobs = buildList<Pair<String, suspend () -> Unit>> {
             if (settings.youtube) {
                 add("YouTube" to { val t = YouTube.search(query); library.remember(t); change { it.copy(tracks = it.tracks + t) } })
+                add("YouTube" to { val a = YouTube.searchAlbums(query); change { it.copy(albums = it.albums + a) } })
             }
             if (settings.audius) {
                 add("Audius" to { val t = Audius.searchTracks(query); library.remember(t); change { it.copy(tracks = it.tracks + t) } })
@@ -96,6 +97,7 @@ class Catalog(private val library: Library, private val prefs: Prefs) {
             }
             "ia" -> Archive.album(key)
             "server" -> requireServer().album(key)
+            "yt" -> YouTube.album(key)
             else -> error("Unknown album")
         }
         library.remember(found.second)
@@ -147,6 +149,12 @@ class Catalog(private val library: Library, private val prefs: Prefs) {
             art = r["art"].text, durationMs = ((r["duration"].number ?: 0.0) * 1000).toLong(),
             licence = r["licence"].text, canSave = true, page = page,
         ) to (r["stream"].text ?: error("No playable audio at that link"))
+    }
+
+    /** A YouTube playlist or album link, read on the phone as an album. */
+    suspend fun linkAlbum(link: String): Pair<Album, List<Track>> {
+        val id = YouTube.playlistId(link) ?: error("That isn't a YouTube album or playlist link")
+        return album("yt:VL$id")
     }
 
     fun forgetServer() = shelves.keys.removeAll { "server" in it }

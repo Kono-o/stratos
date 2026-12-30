@@ -11,7 +11,7 @@ Stratos is an open source music player for Android. It streams from open music c
 
 ## What it does
 
-- Search and stream songs, albums and artists from several sources at once, including YouTube
+- Search and stream songs, albums and artists from several sources at once, including YouTube videos, albums and playlists
 - Save songs offline where the source or licence allows it
 - Import your own audio files, or stream from your own Navidrome, Funkwhale or other Subsonic server
 - Background playback, lock screen controls, queue, sleep timer, skip silence and a ten-band equaliser
@@ -31,13 +31,13 @@ Get the APK from [stratos-player.vercel.app](https://stratos-player.vercel.app) 
 | Source | Streaming | Saving offline |
 | --- | --- | --- |
 | [Audius](https://audius.co) | Yes | When the artist allows downloads |
-| [Internet Archive](https://archive.org/details/netlabels) netlabels | Yes | Yes, under each release's Creative Commons licence |
+| [Internet Archive](https://archive.org) netlabels and live concerts | Yes | Yes for Creative Commons releases; other concerts stream only |
 | Your own Subsonic server | Yes | Yes |
 | Your own files | Yes | They're already on your phone |
-| [YouTube](https://www.youtube.com) | Yes | Yes, subject to YouTube's terms and your local law |
+| [YouTube](https://www.youtube.com) videos, albums and playlists | Yes | Yes, subject to YouTube's terms and your local law |
 | Other links, read with [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Yes | Only with a Creative Commons or public domain licence |
 
-**Stratos doesn't have every song.** The open catalogues don't carry most major label music, so Stratos also searches YouTube. That part runs entirely on your phone and can be turned off in Settings. For other sites, "Add from a link" reads the page with yt-dlp and checks the licence the uploader chose, refusing anything that isn't open. Please keep that check if you fork the project.
+**Stratos doesn't have every song.** The open catalogues don't carry most major label music, so Stratos also searches YouTube for videos, and YouTube Music for albums and playlists. That part runs entirely on your phone and can be turned off in Settings; you can also paste a YouTube album or playlist link. For other sites, "Add from a link" reads the page with yt-dlp and checks the licence the uploader chose, refusing anything that isn't open. Please keep that check if you fork the project.
 
 ## Build the app
 
@@ -76,7 +76,7 @@ To host your own:
 
 ## Privacy
 
-The app has no ads, analytics or tracking. Listening history stays on your phone. If you make an account, the server stores your name, handle, email, playlists, likes, saved albums and artists, and who you follow. It also keeps the IP address and device type of each sign-in, to limit abuse. Looking up lyrics sends the song's title and artist to LRCLIB, and you can turn that off. When it opens, the app asks GitHub whether there's a new release. The music sources you use see your requests, as any website would; YouTube searches and streams are fetched by your phone straight from YouTube, not through our server, and YouTube can be switched off in Settings.
+The app has no ads, analytics or tracking. Listening history stays on your phone. If you make an account, the server stores your name, handle, email, playlists, likes, saved albums and artists, and who you follow. It also keeps the IP address and device type of each sign-in, to limit abuse. Looking up lyrics sends the song's title and artist to LRCLIB, and you can turn that off. When it opens, the app asks GitHub whether there's a new release. The music sources you use see your requests, as any website would; YouTube searches, album pages and streams are fetched by your phone straight from YouTube, not through our server, and YouTube can be switched off in Settings.
 
 ## Licence
 

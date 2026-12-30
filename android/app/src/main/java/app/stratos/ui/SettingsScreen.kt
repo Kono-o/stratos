@@ -232,16 +232,16 @@ fun SourcesScreen(padding: PaddingValues) {
         title("Music sources", "Search and Home use everything that's switched on.")
         item("catalogues") {
             Group {
-                SettingRow("YouTube", "Search, stream and save videos on your phone", s.youtube) { prefs.update { it.copy(youtube = !it.youtube) } }
+                SettingRow("YouTube", "Songs, albums and playlists from YouTube, on your phone", s.youtube) { prefs.update { it.copy(youtube = !it.youtube) } }
                 SettingRow("Audius", "Artists post their own music here to stream", s.audius) { prefs.update { it.copy(audius = !it.audius) } }
-                SettingRow("Internet Archive", "Netlabel releases you're free to keep", s.archive) { prefs.update { it.copy(archive = !it.archive) } }
+                SettingRow("Internet Archive", "Netlabel releases and live concerts; open-licence releases can be saved", s.archive) { prefs.update { it.copy(archive = !it.archive) } }
             }
         }
         item("own") {
             Group("Your own music") {
                 SettingRow("Import audio files", "Copies them into Stratos so they always work offline", icon = R.drawable.ic_upload_file) { shell.importFiles() }
                 SettingRow("Music server", s.server?.let { "${it.user} at ${it.url.substringAfter("://")}" } ?: "Navidrome, Funkwhale and other Subsonic servers", icon = R.drawable.ic_dns) { server = true }
-                SettingRow("Add from a link", "A YouTube link, or a recording published under an open licence", icon = R.drawable.ic_link) { shell.sheet = Sheet.Link() }
+                SettingRow("Add from a link", "A YouTube video, album or playlist link, or a recording published under an open licence", icon = R.drawable.ic_link) { shell.sheet = Sheet.Link() }
             }
         }
     }

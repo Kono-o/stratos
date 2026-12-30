@@ -1,5 +1,6 @@
 package app.stratos
 
+import app.stratos.data.Album
 import app.stratos.data.AppJson
 import app.stratos.data.Release
 import app.stratos.source.Archive
@@ -74,6 +75,165 @@ class SourceTest {
         assertEquals(null, Release.read(AppJson.parseToJsonElement("""{"tag_name":"v0.0.2","assets":[]}""")))
     }
 
+    @Test fun `youtube playlist links give up their playlist id`() {
+        for (link in listOf(
+            "https://www.youtube.com/playlist?list=PLSbDLF8wQ3oKcstd9ybCSv2lNm_8NTYkI",
+            "https://music.youtube.com/playlist?list=OLAK5uy_k1234567890&si=abc",
+            "https://m.youtube.com/playlist?list=PL1234567890",
+        )) assertEquals(link, link.substringAfter("list=").substringBefore("&"), YouTube.playlistId(link))
+        for (link in listOf(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL1234567890",
+            "https://youtu.be/dQw4w9WgXcQ?list=PL1234567890",
+            "https://example.com/playlist?list=PL1234567890",
+            "https://www.youtube.com/playlist?list=short",
+            "https://www.youtube.com/playlist?list=PL123456789!",
+            "https://www.youtube.com/playlist",
+            "ftp://youtube.com/playlist?list=PL1234567890",
+            "not a link", "",
+        )) assertNull(link, YouTube.playlistId(link))
+    }
+
+    @Test fun `youtube album search results become albums`() {
+        val root = AppJson.parseToJsonElement("""{"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[
+            {"musicShelfRenderer":{"contents":[
+              {"musicResponsiveListItemRenderer":{
+                "navigationEndpoint":{"browseEndpoint":{"browseId":"MPREb_tc3z4MYeOpY"}},
+                "flexColumns":[
+                  {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Random Access Memories"}]}}},
+                  {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Album"},{"text":" • "},{"text":"Daft Punk"},{"text":" • "},{"text":"2013"}]}}}
+                ],
+                "thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[
+                  {"url":"https://lh3.googleusercontent.com/small","width":60,"height":60},
+                  {"url":"https://lh3.googleusercontent.com/big","width":544,"height":544}
+                ]}}}
+              }},
+              {"musicResponsiveListItemRenderer":{
+                "navigationEndpoint":{"browseEndpoint":{"browseId":"MPREb_tc3z4MYeOpY"}},
+                "flexColumns":[
+                  {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Duplicate"}]}}}
+                ]
+              }},
+              {"musicResponsiveListItemRenderer":{
+                "navigationEndpoint":{"browseEndpoint":{"browseId":"UC123"}},
+                "flexColumns":[
+                  {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Not an album"}]}}}
+                ]
+              }},
+              {"musicResponsiveListItemRenderer":{
+                "navigationEndpoint":{"browseEndpoint":{"browseId":"MPREb_kind"}},
+                "flexColumns":[
+                  {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Discovery"}]}}},
+                  {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Compilation"},{"text":" • "},{"text":"Various Artists"},{"text":" • "},{"text":"2001"}]}}}
+                ]
+              }}
+            ]}}
+        ]}}}}}""")
+        val found = YouTube.parseAlbums(root)
+        assertEquals(listOf("yt:MPREb_tc3z4MYeOpY", "yt:MPREb_kind"), found.map { it.id })
+        val first = found[0]
+        assertEquals("Random Access Memories", first.title)
+        assertEquals("Daft Punk", first.artist)
+        assertEquals("2013", first.year)
+        assertEquals("https://lh3.googleusercontent.com/big", first.art)
+        val second = found[1]
+        assertEquals("Various Artists", second.artist)
+        assertEquals("2001", second.year)
+        assertNull(second.art)
+        assertEquals(1, YouTube.parseAlbums(root, limit = 1).size)
+    }
+
+    @Test fun `youtube album songs keep their order and lengths`() {
+        val album = Album("yt:MPREb_tc3z4MYeOpY", "Random Access Memories", "Daft Punk", art = "https://art")
+        val root = AppJson.parseToJsonElement("""{"contents":{"musicShelfRenderer":{"contents":[
+            {"musicResponsiveListItemRenderer":{
+              "playlistItemData":{"videoId":"IluRBvnYMoY"},
+              "flexColumns":[
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Give Life Back to Music"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Daft Punk"},{"text":" • "},{"text":"feat. Someone"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"50M plays"}]}}}
+              ],
+              "fixedColumns":[{"musicResponsiveListItemFixedColumnRenderer":{"text":{"runs":[{"text":"4:34"}]}}}]
+            }},
+            {"musicResponsiveListItemRenderer":{
+              "playlistItemData":{"videoId":"ajGKWk0auOc"},
+              "flexColumns":[
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"The Game of Love"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[]}}}
+              ],
+              "fixedColumns":[{"musicResponsiveListItemFixedColumnRenderer":{"text":{"runs":[{"text":"5:22"}]}}}]
+            }},
+            {"musicResponsiveListItemRenderer":{
+              "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"No video id"}]}}}]
+            }}
+        ]}}}""")
+        val tracks = YouTube.parseAlbumTracks(root, album)
+        assertEquals(listOf("yt:IluRBvnYMoY", "yt:ajGKWk0auOc"), tracks.map { it.id })
+        val first = tracks[0]
+        assertEquals("Give Life Back to Music", first.title)
+        assertEquals("Daft Punk", first.artist)
+        assertEquals(274_000L, first.durationMs)
+        assertEquals("Random Access Memories", first.album)
+        assertEquals("yt:MPREb_tc3z4MYeOpY", first.albumId)
+        assertEquals("https://art", first.art)
+        assertEquals("https://www.youtube.com/watch?v=IluRBvnYMoY", first.page)
+        assertTrue(first.canSave)
+        val second = tracks[1]
+        assertEquals("Daft Punk", second.artist)
+        assertEquals(322_000L, second.durationMs)
+    }
+
+    @Test fun `youtube playlist pages become a playable album`() {
+        val root = AppJson.parseToJsonElement("""{"microformat":{"microformatDataRenderer":{"title":"Random Access Memories",
+            "thumbnail":{"thumbnails":[{"url":"https://i.ytimg.com/vi/abc/hqdefault.jpg","width":480,"height":360}]}}},
+            "playlistHeaderRenderer":{"subtitle":{"simpleText":"Daft Punk • Album"}}}""")
+        val videos = listOf(
+            lockup("IluRBvnYMoY", "Daft Punk - Give Life Back to Music (Official Audio)", "Daft Punk", "4:34"),
+            lockup("ajGKWk0auOc", "The Game of Love", "Daft Punk", "5:22"),
+        )
+        val (album, tracks) = YouTube.parsePlaylist(root, videos, "PLSbDLF8wQ3oKcstd9ybCSv2lNm_8NTYkI")
+        assertEquals("yt:VLPLSbDLF8wQ3oKcstd9ybCSv2lNm_8NTYkI", album.id)
+        assertEquals("Random Access Memories", album.title)
+        assertEquals("Daft Punk", album.artist)
+        assertEquals("https://i.ytimg.com/vi/abc/hqdefault.jpg", album.art)
+        assertTrue(album.isPlaylist)
+        assertEquals(listOf("yt:IluRBvnYMoY", "yt:ajGKWk0auOc"), tracks.map { it.id })
+        val first = tracks.single { it.id == "yt:IluRBvnYMoY" }
+        assertEquals("Give Life Back to Music", first.title)
+        assertEquals("Daft Punk", first.artist)
+        assertEquals(274_000L, first.durationMs)
+        assertEquals("Random Access Memories", first.album)
+        assertEquals(album.id, first.albumId)
+        assertEquals(album.art, first.art)
+        assertEquals("https://www.youtube.com/watch?v=IluRBvnYMoY", first.page)
+        assertTrue(first.canSave)
+
+        val releaseRoot = AppJson.parseToJsonElement("""{"playlistHeaderRenderer":{"subtitle":{"simpleText":"Daft Punk - Topic • Album"}}}""")
+        val (release, _) = YouTube.parsePlaylist(releaseRoot, emptyList(), "OLAK5uy_k1234567890")
+        assertEquals("Daft Punk", release.artist)
+        assertFalse(release.isPlaylist)
+        val owned = AppJson.parseToJsonElement("""{"videoOwnerRenderer":{"title":{"runs":[{"text":"Someone"}]}}}""")
+        assertEquals("Someone", YouTube.parsePlaylist(owned, emptyList(), "PL1234567890").first.artist)
+        assertEquals("YouTube playlist", YouTube.parsePlaylist(owned, emptyList(), "PL1234567890").first.title)
+    }
+
+    @Test fun `live music archive concerts are ordered by disc and track`() {
+        val (album, tracks) = Archive.parse("show2006-06-16", AppJson.parseToJsonElement("""{"metadata":{"title":"A Live at the Club on 2006-06-16","creator":"A","date":"2006-06-16","mediatype":"etree"},
+            "files":[
+              {"name":"show2006-06-16d1t10.flac","format":"Flac","title":"Ten"},
+              {"name":"show2006-06-16d1t10.mp3","format":"VBR MP3","title":"Ten","length":"03:16"},
+              {"name":"show2006-06-16d1t02.ogg","format":"Ogg Vorbis","title":"Two"},
+              {"name":"show2006-06-16d1t02.mp3","format":"VBR MP3","title":"Two","length":"214.6"},
+              {"name":"show2006-06-16d2t01.mp3","format":"VBR MP3","title":"Encore","length":"5:00"},
+              {"name":"show2006-06-16d1t01.mp3","format":"VBR MP3","title":"One","length":"1:00"},
+              {"name":"show2006-06-16t03.mp3","format":"VBR MP3","title":"Odd","length":"2:00"}
+            ]}"""))
+        assertEquals("2006", album.year)
+        assertFalse(tracks.any { it.canSave })
+        assertEquals(listOf("One", "Two", "Odd", "Ten", "Encore"), tracks.map { it.title })
+        assertEquals(listOf(60_000L, 214_600L, 120_000L, 196_000L, 300_000L), tracks.map { it.durationMs })
+        assertEquals("ia:show2006-06-16/show2006-06-16d1t02.mp3", tracks[1].id)
+    }
+
     @Test fun `youtube links give up their video id`() {
         for (link in listOf(
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
@@ -145,3 +305,9 @@ class SourceTest {
         assertNull(YouTube.parseStream(AppJson.parseToJsonElement("""{"playabilityStatus":{"status":"ERROR","reason":"Video unavailable"}}""")))
     }
 }
+
+private fun lockup(id: String, name: String, channel: String, length: String) = AppJson.parseToJsonElement("""
+    {"contentType":"LOCKUP_CONTENT_TYPE_VIDEO","contentId":"$id",
+     "metadata":{"lockupMetadataViewModel":{"title":{"content":"$name"},"metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[{"text":{"content":"$channel"}}]}]}}}},
+     "contentImage":{"thumbnailViewModel":{"overlays":[{"thumbnailOverlayBadgeViewModel":{"thumbnailBadges":[{"thumbnailBadgeViewModel":{"text":"$length"}}]}}]}}}
+""".trimIndent())
