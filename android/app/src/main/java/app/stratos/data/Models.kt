@@ -6,7 +6,7 @@ import kotlinx.serialization.json.Json
 val AppJson = Json { ignoreUnknownKeys = true; explicitNulls = false; coerceInputValues = true }
 
 /**
- * A playable recording. [id] starts with its source ("audius:", "ia:", "server:", "link:", "local:"),
+ * A playable recording. [id] starts with its source ("audius:", "ia:", "server:", "yt:", "link:", "local:"),
  * so a saved reference can always be resolved again. Stream addresses are never stored because they expire.
  */
 @Serializable
@@ -56,6 +56,7 @@ fun sourceName(id: String) = when (id.substringBefore(':')) {
     "audius" -> "Audius"
     "ia" -> "Internet Archive"
     "server" -> "Your server"
+    "yt" -> "YouTube"
     "local" -> "This device"
     "link" -> "Link"
     else -> "Unknown"

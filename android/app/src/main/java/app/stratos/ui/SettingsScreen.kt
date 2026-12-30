@@ -83,7 +83,7 @@ fun SettingsScreen(padding: PaddingValues) {
     val s = shell.graph.prefs.settings.watch(shell.graph.prefs.settings.value)
     val session = shell.cloud.session.watch(shell.cloud.session.value)
     fun browse(address: String) = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, address.toUri())) }
-    val sources = listOfNotNull("Audius".takeIf { s.audius }, "Internet Archive".takeIf { s.archive }, "your server".takeIf { s.server != null })
+    val sources = listOfNotNull("YouTube".takeIf { s.youtube }, "Audius".takeIf { s.audius }, "Internet Archive".takeIf { s.archive }, "your server".takeIf { s.server != null })
 
     Page("Settings", padding) {
         title("Settings")
@@ -134,7 +134,7 @@ fun Swatch(shade: Shade, on: Boolean, modifier: Modifier = Modifier, onClick: ()
             if (ring > .01f) drawRoundRect(Ink.Needle.copy(alpha = ring.coerceIn(0f, 1f)), Offset(1.dp.toPx(), 1.dp.toPx()), Size(size.width - 2.dp.toPx(), size.height - 2.dp.toPx()), CornerRadius(r), style = Stroke(2.2.dp.toPx()))
             // A corner of a record, pressed in that colour
             val inset = 1.dp.toPx() + gap
-            val window = Path().apply { addRoundRect(RoundRect(inset, inset, size.width - inset, size.height - inset, CornerRadius(Corner.Art.toPx()))) }
+            val window = Path().apply { addRoundRect(RoundRect(inset, inset, size.width - inset, size.height - inset, CornerRadius(r - inset))) }
             clipPath(window) {
                 drawRect(Color.Black)
                 val c = Offset(size.width * .5f, size.height * .98f); val r = size.width * .56f
@@ -188,7 +188,7 @@ fun LookScreen(padding: PaddingValues) {
             Column(Modifier.padding(horizontal = Gutter), Arrangement.spacedBy(9.dp)) {
                 visuals.chunked(3).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                        row.forEach { v -> val at = visuals.indexOf(v); Key(v.label, Modifier.weight(1f).height(52.dp), s.visual % visuals.size == at, onClick = { prefs.update { it.copy(visual = at) } }) { Text(v.label, Modifier.padding(bottom = 6.dp), LocalContentColor.current, style = Type.Tab) } }
+                        row.forEach { v -> val at = visuals.indexOf(v); Key(v.label, Modifier.weight(1f).height(52.dp), visualIndex(s.visual) == at, onClick = { prefs.update { it.copy(visual = at) } }) { Text(v.label, Modifier.padding(bottom = 6.dp), LocalContentColor.current, style = Type.Tab) } }
                         repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
@@ -232,6 +232,7 @@ fun SourcesScreen(padding: PaddingValues) {
         title("Music sources", "Search and Home use everything that's switched on.")
         item("catalogues") {
             Group {
+                SettingRow("YouTube", "Search, stream and save videos on your phone", s.youtube) { prefs.update { it.copy(youtube = !it.youtube) } }
                 SettingRow("Audius", "Artists post their own music here to stream", s.audius) { prefs.update { it.copy(audius = !it.audius) } }
                 SettingRow("Internet Archive", "Netlabel releases you're free to keep", s.archive) { prefs.update { it.copy(archive = !it.archive) } }
             }
@@ -240,7 +241,7 @@ fun SourcesScreen(padding: PaddingValues) {
             Group("Your own music") {
                 SettingRow("Import audio files", "Copies them into Stratos so they always work offline", icon = R.drawable.ic_upload_file) { shell.importFiles() }
                 SettingRow("Music server", s.server?.let { "${it.user} at ${it.url.substringAfter("://")}" } ?: "Navidrome, Funkwhale and other Subsonic servers", icon = R.drawable.ic_dns) { server = true }
-                SettingRow("Add from a link", "Recordings published under an open licence", icon = R.drawable.ic_link) { shell.sheet = Sheet.Link() }
+                SettingRow("Add from a link", "A YouTube link, or a recording published under an open licence", icon = R.drawable.ic_link) { shell.sheet = Sheet.Link() }
             }
         }
     }

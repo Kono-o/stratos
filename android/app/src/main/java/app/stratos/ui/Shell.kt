@@ -73,6 +73,7 @@ enum class Panel { None, Lyrics, Queue, Eq }
 /** State that outlives any one screen: what's open, what was loaded, and the current search. */
 class Shell(val graph: Graph, val nav: NavHostController, val scope: CoroutineScope, private val pickFiles: () -> Unit) {
     var sheet by mutableStateOf<Sheet?>(null)
+    var playSelection: (() -> Unit)? = null
     var playerOpen by mutableStateOf(false)
     /** How far up the player is: 0 is away, 1 is open. It follows a finger, then [playerOpen]. */
     val deck = Animatable(0f)

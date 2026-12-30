@@ -1,5 +1,9 @@
 package app.stratos.ui
 
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.draw.innerShadow
+import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.unit.DpOffset
 import android.content.Context
 import android.graphics.Bitmap
 import android.hardware.Sensor
@@ -137,26 +141,33 @@ fun DrawScope.rim(r: Float, strength: Float = 1f, at: Offset = Offset.Zero, area
     )
 }
 
-/** A raised card. */
-fun Modifier.panel(radius: Dp = Corner.Panel, fill: Color? = null): Modifier = drawBehind { drawPanel(radius.toPx(), fill ?: Ink.Panel) }
+/** A single light above the left shoulder. In a recess the highlights swap sides. */
+fun Modifier.relief(radius: Dp, inset: Boolean = false, depth: Dp = 5.dp): Modifier {
+    val shape = RoundedCornerShape(radius)
+    val light = Ink.skin.light
+    val shade = Shadow(depth * 1.8f, if (light) Color(0x52465782) else Color(0xC0000000), offset = DpOffset(depth * .8f, depth))
+    val shine = Shadow(depth * 1.6f, if (light) Color.White else Color(0x15FFFFFF), offset = DpOffset(-depth * .8f, -depth))
+    return if (inset) innerShadow(shape, shade).innerShadow(shape, shine)
+    else dropShadow(shape, shine).dropShadow(shape, shade)
+}
+
+fun Modifier.panel(radius: Dp = Corner.Panel, fill: Color? = null): Modifier =
+    relief(radius).drawBehind { drawPanel(radius.toPx(), fill ?: Ink.Panel) }
 
 fun DrawScope.drawPanel(r: Float, fill: Color) {
-    shadow(Rect(Offset.Zero, size), r, 9.dp.toPx(), 3.dp.toPx(), .1f)
-    drawRoundRect(fill, cornerRadius = CornerRadius(r))
-    edge(r)
+    drawRoundRect(Brush.linearGradient(listOf(lerp(fill, Color.White, if (Ink.skin.light) .23f else .03f), fill)), cornerRadius = CornerRadius(r))
+    rim(r, .75f)
 }
 
 @Composable
 fun Panel(modifier: Modifier = Modifier, radius: Dp = Corner.Panel, content: @Composable ColumnScope.() -> Unit) =
     Column(modifier.fillMaxWidth().padding(horizontal = Gutter).panel(radius).clip(RoundedCornerShape(radius)), content = content)
 
-/** Cut into the surface. */
-fun Modifier.well(radius: Dp = Corner.Key, fill: Color? = null): Modifier = drawBehind { drawWell(radius.toPx(), fill ?: Ink.Well) }
+fun Modifier.well(radius: Dp = Corner.Key, fill: Color? = null): Modifier =
+    relief(radius, inset = true, depth = 3.dp).drawBehind { drawWell(radius.toPx(), fill ?: Ink.Well) }
 
 fun DrawScope.drawWell(r: Float, fill: Color) {
     drawRoundRect(fill, cornerRadius = CornerRadius(r))
-    if (Ink.skin.light) drawRoundRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .08f), Color.Transparent), endY = 10.dp.toPx()), cornerRadius = CornerRadius(r))
-    edge(r)
 }
 
 /** Evenly spaced marks, like the edge of a ruler, with a longer one every [major]. [lit] says how strongly each is on, 0 to 1. */
@@ -175,7 +186,7 @@ val softColor @Composable get() = if (LocalLit.current) Ink.GlowSoft else Ink.So
 
 @Composable
 fun Glass(modifier: Modifier = Modifier, radius: Dp = Corner.Glass, align: Alignment = Alignment.TopStart, framed: Boolean = true, content: @Composable BoxScope.() -> Unit) = Box(
-    modifier.clip(RoundedCornerShape(radius)).drawWithContent {
+    modifier.then(if (framed) Modifier.relief(radius, depth = 3.dp) else Modifier).clip(RoundedCornerShape(radius)).drawWithContent {
         drawRect(Ink.Glass)
         drawContent()
         if (framed && !Ink.skin.light) edge(radius.toPx())
@@ -197,14 +208,14 @@ enum class Finish { Plain, Bright }
 fun DrawScope.keycap(press: Float, r: Float, finish: Finish = Finish.Plain, on: Float = 0f, area: Rect = Rect(Offset.Zero, size)) {
     val light = Ink.skin.light
     val bright = finish == Finish.Bright
-    val top = if (!bright) Ink.skin.keyTop else if (light) Color(0xFF25292B) else Color(0xFFEDF3F3)
-    val bottom = if (!bright) Ink.skin.keyBottom else if (light) Color(0xFF0C0E0F) else Color(0xFFB3BFC0)
+    val top = if (!bright) Ink.skin.keyTop else lerp(Ink.Needle, Color.White, .15f)
+    val bottom = if (!bright) Ink.skin.keyBottom else lerp(Ink.Needle, Color.Black, .13f)
     val up = 1 - press
     shadow(area, r, 4.dp.toPx() * up + 1f, 2.dp.toPx() * up, .13f)
     val corner = CornerRadius(r)
     drawRoundRect(Brush.verticalGradient(listOf(lerp(top, bottom, press * .8f), lerp(bottom, Color.Black, press * (if (light) .06f else .3f))), area.top, area.bottom), area.topLeft, area.size, corner)
     if (on > 0) drawRoundRect(Brush.radialGradient(listOf(Ink.Needle.copy(alpha = (if (light) .2f else .42f) * on), Color.Transparent), Offset(area.center.x, area.bottom + area.height * .1f), max(area.width * .62f, area.height * .85f)), area.topLeft, area.size, corner)
-    if (!bright) edge(r, if (light) Ink.Line.copy(alpha = .7f) else Ink.Line, area.topLeft, area.size)
+
     rim(r, if (bright) (if (light) .2f else 1.6f) else up, area.topLeft, area.size)
 }
 
@@ -230,6 +241,7 @@ fun Key(
     Click(held)
     Box(
         modifier.graphicsLayer { alpha = if (enabled) 1f else .45f; val s = 1f - press * .045f; scaleX = s; scaleY = s }
+            .relief(radius, inset = held, depth = 4.dp)
             .drawBehind {
                 keycap(press.coerceIn(0f, 1f), radius.toPx(), finish, lit)
                 if (lamp != null) bar(lit)
@@ -237,7 +249,7 @@ fun Key(
             .clickable(touch, null, enabled, role = role, onClickLabel = label, onClick = onClick).semantics { contentDescription = label },
         Alignment.Center,
     ) {
-        val color = if (finish == Finish.Bright) (if (Ink.skin.light) Color.White else Color(0xFF060707)) else lerp(Ink.Text, Ink.Needle, lit)
+        val color = if (finish == Finish.Bright) Ink.OnNeedle else lerp(Ink.Text, Ink.Needle, lit)
         CompositionLocalProvider(LocalContentColor provides color, LocalLit provides false) { Box(contentAlignment = Alignment.Center, content = content) }
     }
 }
@@ -250,7 +262,7 @@ fun Click(held: Boolean) {
 
 @Composable
 fun IconKey(@DrawableRes icon: Int, label: String, modifier: Modifier = Modifier, lamp: Boolean? = null, size: Dp = 46.dp, glyph: Dp = 21.dp, finish: Finish = Finish.Plain, enabled: Boolean = true, onClick: () -> Unit) =
-    Key(label, modifier.size(size), lamp, finish, enabled = enabled, onClick = onClick) { Glyph(icon, Modifier.padding(bottom = if (lamp != null) 5.dp else 0.dp), LocalContentColor.current, glyph) }
+    Key(label, modifier.size(size), lamp, finish, radius = size / 2, enabled = enabled, onClick = onClick) { Glyph(icon, Modifier.padding(bottom = if (lamp != null) 5.dp else 0.dp), LocalContentColor.current, glyph) }
 
 /** Colour at [v] (0..1) along the current spectrum. */
 fun heat(v: Float): Color {

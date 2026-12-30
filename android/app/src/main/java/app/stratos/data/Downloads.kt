@@ -57,7 +57,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         try {
             val request = Request.Builder().url(graph.catalog.stream(id)).build()
             // A long recording can outlast the default read limit between chunks on a weak connection.
-            val client = Http.client.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()
+            // Http.media keeps stream lookups and the audio on one address family, which YouTube requires.
+            val client = Http.media.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()
             client.newCall(request).await().use { response ->
                 if (!response.isSuccessful) throw HttpError(response.code, "The source refused the download (${response.code})")
                 val type = response.header("Content-Type").orEmpty()

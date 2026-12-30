@@ -1,6 +1,14 @@
 package app.stratos.ui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.unit.DpOffset
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.mutableFloatStateOf
@@ -23,6 +31,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,6 +50,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -73,7 +83,6 @@ import androidx.compose.ui.zIndex
 import app.stratos.data.Track
 import kotlinx.coroutines.launch
 import kotlin.math.abs
-import kotlin.math.absoluteValue
 import kotlin.math.max
 
 /** An album: a CD in a slim clear case, hinged on the left. Give it a width; the case keeps its shape. */
@@ -102,13 +111,25 @@ fun Disc(art: String?, modifier: Modifier = Modifier, angle: () -> Float = { 0f 
         drawContent()
         val r = size.width / 2
         rotate(20f + Tilt.x * 110f + Tilt.y * 50f) { drawCircle(Brush.sweepGradient(pearl, center), r) }
-        drawCircle(Color.White.copy(alpha = .22f), r - .6.dp.toPx(), center, style = Stroke(1.2.dp.toPx()))
-        // Clear hub, then the hole through to whatever is behind.
-        drawCircle(Color(0xFFE9EBF2).copy(alpha = .3f), r * .3f)
-        drawCircle(Color.White.copy(alpha = .4f), r * .3f, style = Stroke(1.dp.toPx()))
-        drawCircle(Color(0xFF08080A), r * .13f)
+        val hair = 1.dp.toPx()
+        drawCircle(Color.White.copy(alpha = .75f), r - hair, style = Stroke(2 * hair))
+        for (i in 1..4) drawCircle(Color.White.copy(alpha = .24f), r * (.98f - .008f * i), style = Stroke(.42f * hair))
+        // Frosted polycarbonate with a mirror ring around the centre.
+        drawCircle(Brush.sweepGradient(listOf(Color.White, Color(0xff8b8eab), Color.White, Color(0xffb3bad0), Color.White)), r * .244f)
+        drawCircle(Brush.linearGradient(listOf(Color(0xffbec1d4), Color.White)), r * .222f)
+        drawCircle(Color.White, r * .18f, style = Stroke(hair))
+        drawCircle(Color(0xff797c93), r * .119f)
+        drawCircle(Ink.Body, r * .108f, center + Offset(0f, hair))
     },
-) { Art(art, Modifier.fillMaxSize().graphicsLayer { rotationZ = angle() }) }
+) {
+    if (art != null) Art(art, Modifier.fillMaxSize().graphicsLayer { rotationZ = angle() })
+    else Canvas(Modifier.fillMaxSize().graphicsLayer { rotationZ = angle() }) {
+        drawCircle(Brush.sweepGradient(Ink.skin.spectrum + Ink.skin.spectrum.first()))
+        for (i in 1..40) rotate(i * 9f) {
+            drawOval(Color.White.copy(alpha = .28f), Offset(size.width * .3f, size.height * .02f), Size(size.width * .4f, size.height * .68f), style = Stroke(.75.dp.toPx()))
+        }
+    }
+}
 
 /** Playlists come in the skin's own colours, always the same one for the same playlist. */
 fun shell(id: String): Color {
@@ -216,19 +237,26 @@ fun Spindle(recent: List<Track>, playing: String?, running: Boolean, onPlay: (In
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     val meter = rememberMeter(running)
-    val disc = 236.dp; val pitch = 58.dp
+    val index = pager.currentPage.coerceIn(tracks.indices)
+    val front = tracks[index]
+    val shell = LocalShell.current
+    val play by rememberUpdatedState(onPlay)
+    DisposableEffect(shell, pager) {
+        shell.playSelection = { play(pager.currentPage.coerceIn(tracks.indices)) }
+        onDispose { shell.playSelection = null }
+    }
+    val wash by animateColorAsState(rememberTint(front.art)?.let { Color(it) } ?: Ink.Needle, label = "sleeve")
     LaunchedEffect(pager) { var first = true; snapshotFlow { pager.currentPage }.collect { if (!first) view.tick(); first = false } }
     // A song that starts elsewhere joins the front, and the spindle turns to it.
     LaunchedEffect(playing, recent.firstOrNull()?.id) { val i = recent.indexOfFirst { it.id == playing }; if (i >= 0 && !pager.isScrollInProgress) pager.animateScrollToPage(i) }
-    BoxWithConstraints(Modifier.fillMaxWidth().height(disc + 14.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val disc = minOf(maxWidth * .64f, 278.dp)
+        val pitch = disc * .53f
         val side = (maxWidth - pitch) / 2
-        // The rod they're all on
-        Canvas(Modifier.fillMaxSize()) {
-            val h = 7.dp.toPx()
-            drawRect(Brush.verticalGradient(listOf(Color(0xFFE6EEEE), Color(0xFF596567)), center.y - h / 2, center.y + h / 2), Offset(0f, center.y - h / 2), Size(size.width, h))
-        }
         HorizontalPager(
-            pager, Modifier.fillMaxSize(), PaddingValues(horizontal = side), PageSize.Fixed(pitch), beyondViewportPageCount = 6,
+            pager, Modifier.fillMaxWidth().height(disc + 42.dp).drawBehind {
+                drawRect(Brush.radialGradient(listOf(wash.copy(alpha = .44f), Color.Transparent), center, size.height * .54f))
+            }, PaddingValues(horizontal = side), PageSize.Fixed(pitch), beyondViewportPageCount = 2,
             flingBehavior = PagerDefaults.flingBehavior(pager, PagerSnapDistance.atMost(8)), key = { tracks[it].id },
         ) { page ->
             fun away() = (pager.currentPage - page) + pager.currentPageOffsetFraction
@@ -238,32 +266,51 @@ fun Spindle(recent: List<Track>, playing: String?, running: Boolean, onPlay: (In
                 Box(
                     Modifier.requiredSize(disc).graphicsLayer {
                         val d = -away(); val near = d.coerceIn(-1f, 1f)
-                        cameraDistance = 11f * density
-                        // The front one leans a little, so it always reads as a disc and never as a picture.
-                        rotationY = near * -73f + (1 - near.absoluteValue) * -9f
-                        // The middle one needs room to turn; the rest pack together.
-                        translationX = (near * 96f + (d - near) * 30f) * density - d * pitch.toPx()
-                        alpha = (6.6f - d.absoluteValue).coerceIn(0f, 1f)
-                    }.clip(CircleShape).clickable(onClickLabel = "Play ${track.title}") {
-                        if (page == pager.currentPage) onPlay(page) else scope.launch { pager.animateScrollToPage(page) }
-                    }.semantics { contentDescription = "${track.title} by ${track.artist}" },
-                ) { Disc(track.art, Modifier.fillMaxSize()) { if (here) { meter.frame; meter.time * 90f } else 0f } }
+                        cameraDistance = 14f * density
+                        rotationY = -near * 40f
+                        rotationZ = near * 12f
+                        scaleX = 1f - abs(near) * .24f
+                        scaleY = scaleX
+                        translationX = (near * .69f + (d - near) * .2f) * disc.toPx() - d * pitch.toPx()
+                        translationY = abs(near) * 8.dp.toPx()
+                        alpha = (1f - abs(d) * .24f).coerceIn(0f, 1f)
+                    }.dropShadow(CircleShape, Shadow(14.dp, Color(0x61313958), offset = DpOffset(3.dp, 9.dp)))
+                        .clip(CircleShape).clickable(onClickLabel = if (page != index) "Select" else if (here && running) "Pause" else "Play") {
+                            if (page == pager.currentPage) onPlay(page) else scope.launch { pager.animateScrollToPage(page) }
+                        }.semantics { contentDescription = "${track.title} by ${track.artist}" },
+                ) { Disc(track.art, Modifier.fillMaxSize()) { if (here) { meter.frame; meter.time * 24f } else 0f } }
             }
         }
     }
-    val front = tracks.getOrNull(pager.currentPage) ?: return
-    Row(Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(front.title, color = if (front.id == playing) Ink.Needle else Ink.Text, style = Type.Section, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(front.title, color = if (front.id == playing) Ink.Needle else Ink.Text, style = Type.Title, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(front.artist, Modifier.padding(top = 2.dp), Ink.Soft, style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         val on = front.id == playing && running
-        IconKey(if (on) R.drawable.ic_pause else R.drawable.ic_play_arrow, if (on) "Pause" else "Play ${front.title}", Modifier.padding(start = 14.dp).size(64.dp, 46.dp), glyph = 24.dp, finish = Finish.Bright) { onPlay(pager.currentPage) }
+        IconKey(if (on) R.drawable.ic_pause else R.drawable.ic_play_arrow, if (on) "Pause" else "Play ${front.title}", Modifier.padding(start = 14.dp), size = 56.dp, glyph = 30.dp, finish = Finish.Bright) { onPlay(index) }
     }
-    // One mark for every disc
-    Canvas(Modifier.padding(horizontal = Gutter).padding(top = 14.dp).fillMaxWidth().height(10.dp)) {
-        val n = tracks.size; val at = pager.currentPage + pager.currentPageOffsetFraction
-        val per = 5; val all = ((n - 1) * per).coerceAtLeast(1)
-        ruler(all, per, 0f, size.height, Ink.Faint.copy(alpha = .5f)) { i -> (1f - abs(i / per.toFloat() - at) * 1.6f).coerceIn(0f, 1f) }
+    if (tracks.size == 1) return Spacer(Modifier.height(18.dp))
+    // Drag the scale for long jumps. The large ticks are individual discs.
+    Row(Modifier.padding(horizontal = Gutter).fillMaxWidth().height(48.dp), Arrangement.spacedBy(13.dp), Alignment.CenterVertically) {
+        Text((index + 1).toString().padStart(2, '0'), color = Ink.Needle, style = Type.Figure)
+        fun select(x: Float, width: Int) {
+            val i = (x / width * tracks.lastIndex).roundToInt().coerceIn(tracks.indices)
+            if (i != pager.currentPage) scope.launch { pager.scrollToPage(i) }
+        }
+        Canvas(Modifier.weight(1f).fillMaxHeight()
+            .pointerInput(pager) { detectTapGestures { select(it.x, size.width) } }
+            .pointerInput(pager) { detectHorizontalDragGestures { change, _ -> select(change.position.x, size.width) } }) {
+            val n = tracks.lastIndex.coerceAtLeast(1)
+            val at = pager.currentPage + pager.currentPageOffsetFraction
+            val per = (60 / n).coerceAtLeast(1)
+            for (i in 0..n * per) {
+                val x = size.width * i / (n * per)
+                val lit = (1f - abs(i - at * per) / 3f).coerceAtLeast(0f)
+                val h = (if (i % per == 0) 6.dp else 3.dp).toPx() + lit * 5.dp.toPx()
+                drawLine(lerp(Ink.Faint.copy(alpha = .4f), Ink.Needle, lit), Offset(x, center.y - h), Offset(x, center.y + h), (1f + lit * 1.8f).dp.toPx())
+            }
+        }
+        Text(tracks.size.toString().padStart(2, '0'), color = Ink.Soft, style = Type.Figure)
     }
 }

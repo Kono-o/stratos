@@ -68,14 +68,14 @@ fun HomeScreen(padding: PaddingValues) {
         val young = history.size < 6
         val crate = if (young) (history + chart.value.orEmpty()).distinctBy { it.id }.take(12) else history
         if (recent != null) item("recent") {
-            SectionTitle(if (young) "Start here" else "Recently played", first = true)
+            SectionTitle(if (young) "On rotation" else "Recently played", first = true)
             if (crate.isNotEmpty()) Spindle(crate, now.track?.id, now.playing) { i -> if (crate[i].id == now.track?.id) shell.player.toggle() else shell.player.play(crate, i) }
             else if (chart is Load.Failed) Notice("Nothing to show yet", chart.message, action = "Try again") { listOf(chartKey, "albums", "open").forEach(shell::reload) }
             else Box(Modifier.fillMaxWidth().height(336.dp), Alignment.TopCenter) { Disc(null, Modifier.width(236.dp)) }
         }
 
         item("shortcuts") {
-            Row(Modifier.fillMaxWidth().padding(horizontal = Gutter - 2.dp).padding(top = 22.dp), Arrangement.spacedBy(9.dp)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = Gutter - 2.dp).padding(top = 6.dp), Arrangement.spacedBy(9.dp)) {
                 Shortcut("Liked", R.drawable.ic_favorite) { shell.libraryTab = 1; shell.go(LibraryRoute) }
                 Shortcut("Offline", R.drawable.ic_download_done) { shell.libraryTab = 4; shell.go(LibraryRoute) }
                 Shortcut("Shuffle", R.drawable.ic_shuffle) {
@@ -88,7 +88,14 @@ fun HomeScreen(padding: PaddingValues) {
 
         item("playlists") {
             SectionTitle("Your playlists", action = "See all".takeIf { playlists.size > 2 }) { shell.libraryTab = 0; shell.go(LibraryRoute) }
-            Shelf(playlists, { it.id }, trailing = {
+            if (playlists.isEmpty()) {
+                Key("New playlist", Modifier.padding(horizontal = Gutter).fillMaxWidth().height(74.dp), radius = Corner.Panel, onClick = { shell.sheet = Sheet.NewPlaylist() }) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Glyph(R.drawable.ic_add, tint = Ink.Needle, size = 24.dp)
+                        Text("New playlist", style = Type.Button)
+                    }
+                }
+            } else Shelf(playlists, { it.id }, trailing = {
                 NewPlaylist(Modifier.width(156.dp))
             }) { p -> MiniDisc(p.id, p.name, count(p.count, "song"), p.covers, Modifier.width(156.dp).presses { shell.go(PlaylistRoute(p.id)) }) }
         }
@@ -133,9 +140,9 @@ fun NewPlaylist(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun RowScope.Shortcut(label: String, icon: Int, onClick: () -> Unit) = Key(label, Modifier.weight(1f).height(72.dp), onClick = onClick) {
+private fun RowScope.Shortcut(label: String, icon: Int, onClick: () -> Unit) = Key(label, Modifier.weight(1f).height(72.dp), radius = 28.dp, onClick = onClick) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Glyph(icon, tint = Ink.Text, size = 23.dp)
+        Glyph(icon, tint = Ink.Needle, size = 23.dp)
         Text(label, Modifier.padding(top = 6.dp), Ink.Soft, style = Type.Nav, maxLines = 1)
     }
 }

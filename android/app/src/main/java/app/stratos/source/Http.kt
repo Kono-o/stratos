@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
@@ -19,6 +20,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
+import java.net.Inet4Address
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -30,12 +32,27 @@ object Http {
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .addInterceptor { chain ->
-            chain.proceed(chain.request().newBuilder().header("User-Agent", AGENT).build())
+            val request = chain.request()
+            // Callers that need to look like a browser, such as the YouTube source, bring their own agent.
+            chain.proceed(if (request.header("User-Agent") != null) request else request.newBuilder().header("User-Agent", AGENT).build())
         }
         .build()
 
     // MusicBrainz and LRCLIB ask clients to identify the app and where to find it.
     val AGENT = "Stratos/${BuildConfig.VERSION_NAME} (https://github.com/${BuildConfig.REPO})"
+
+    /**
+     * Looks up one address family at a time: IPv4 when the host has one, otherwise IPv6.
+     * YouTube ties a stream address to the address that asked for it, so the lookup and the playback
+     * have to leave over the same family. On IPv6-only networks the lookup falls back on its own.
+     */
+    private val oneFamily = Dns { hostname ->
+        val all = Dns.SYSTEM.lookup(hostname)
+        all.filterIsInstance<Inet4Address>().ifEmpty { all }
+    }
+
+    /** For requests whose address is tied to where they come from: stream lookups and the audio itself. */
+    val media: OkHttpClient = client.newBuilder().dns(oneFamily).build()
 
     suspend fun json(url: HttpUrl): JsonElement = json(Request.Builder().url(url).build())
 

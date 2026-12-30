@@ -67,7 +67,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val network = OkHttpDataSource.Factory(Http.client)
+        val network = OkHttpDataSource.Factory(Http.media)
         val source = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, network)) { spec ->
             val id = spec.uri.takeIf { it.scheme == "stratos" }?.lastPathSegment
             if (id == null) spec else spec.withUri(runBlocking { address(id) }.toUri())

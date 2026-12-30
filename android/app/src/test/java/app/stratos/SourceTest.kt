@@ -5,9 +5,11 @@ import app.stratos.data.Release
 import app.stratos.source.Archive
 import app.stratos.source.Lrc
 import app.stratos.source.LyricsSource
+import app.stratos.source.YouTube
 import app.stratos.source.isOpenLicence
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -70,5 +72,76 @@ class SourceTest {
             "assets":[{"name":"stratos.apk.sha256"},{"name":"stratos.apk","size":34,"digest":"sha256:abc","browser_download_url":"https://x/stratos.apk"}]}"""))
         assertEquals(Release("0.0.2", listOf("New", "Faster search"), "https://x/stratos.apk", 34, "abc"), release)
         assertEquals(null, Release.read(AppJson.parseToJsonElement("""{"tag_name":"v0.0.2","assets":[]}""")))
+    }
+
+    @Test fun `youtube links give up their video id`() {
+        for (link in listOf(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtu.be/dQw4w9WgXcQ?si=abc",
+            "https://m.youtube.com/watch?v=dQw4w9WgXcQ&list=RD",
+            "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+            "https://www.youtube.com/live/dQw4w9WgXcQ?feature=share",
+            "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
+        )) assertEquals(link, "dQw4w9WgXcQ", YouTube.videoId(link))
+        for (link in listOf(
+            "https://example.com/watch?v=dQw4w9WgXcQ", "https://www.youtube.com/", "https://www.youtube.com/watch?v=short",
+            "https://youtube.com.evil.example/watch?v=dQw4w9WgXcQ", "file:///watch?v=dQw4w9WgXcQ", "not a link", "",
+        )) assertNull(link, YouTube.videoId(link))
+    }
+
+    @Test fun `youtube search results become playable songs`() {
+        val root = AppJson.parseToJsonElement("""{"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[
+            {"itemSectionRenderer":{"contents":[
+              {"videoRenderer":{"videoId":"a5uQMwRMHcs","title":{"runs":[{"text":"Daft Punk - Instant Crush "},{"text":"(Official Video)"}]},"ownerText":{"runs":[{"text":"Daft Punk"}]},"lengthText":{"simpleText":"5:40"},"thumbnail":{"thumbnails":[{"url":"https://i.ytimg.com/vi/a5uQMwRMHcs/hq720.jpg"}]}}},
+              {"videoRenderer":{"videoId":"lTRiuFIWV54","title":{"simpleText":"Live radio"},"ownerText":{"runs":[{"text":"Lofi Girl"}]}}},
+              {"lockupViewModel":{"contentId":"abc"}},
+              {"videoRenderer":{"videoId":"a5uQMwRMHcs","title":{"runs":[{"text":"Duplicate"}]},"lengthText":{"simpleText":"5:40"}}}
+            ]}}
+        ]}}}}}""")
+        val found = YouTube.parseSearch(root)
+        assertEquals(listOf("a5uQMwRMHcs"), found.map { it.id })
+        val song = found.single()
+        assertEquals("Daft Punk - Instant Crush (Official Video)", song.title)
+        val track = YouTube.track(song.id, song.title, song.channel, song.seconds)
+        assertEquals("yt:a5uQMwRMHcs", track.id)
+        assertEquals("Instant Crush", track.title)
+        assertEquals("Daft Punk", track.artist)
+        assertEquals("https://www.youtube.com/watch?v=a5uQMwRMHcs", track.page)
+        assertEquals(340_000L, track.durationMs)
+        assertTrue(track.canSave)
+    }
+
+    @Test fun `youtube titles lose upload clutter but not the song`() {
+        assertEquals("Instant Crush ft. Julian Casablancas", YouTube.cleanTitle("Daft Punk - Instant Crush (Official Video) ft. Julian Casablancas", "Daft Punk"))
+        assertEquals("Blinding Lights", YouTube.cleanTitle("Blinding Lights (Official Audio)", "The Weeknd - Topic"))
+        assertEquals("The Weeknd", YouTube.artistName("The Weeknd - Topic"))
+        assertEquals("Someone Else - Song", YouTube.cleanTitle("Someone Else - Song (Lyrics)", "Lyric channel"))
+        assertEquals("(Official Video)", YouTube.cleanTitle("(Official Video)", "Channel"))
+    }
+
+    @Test fun `youtube lengths are read in every style`() {
+        assertEquals(340L, YouTube.seconds("5:40"))
+        assertEquals(3_804L, YouTube.seconds("1:03:24"))
+        assertEquals(42L, YouTube.seconds("0:42"))
+        assertNull(YouTube.seconds("live"))
+        assertNull(YouTube.seconds(""))
+        assertNull(YouTube.seconds(null))
+    }
+
+    @Test fun `youtube streams pick the best audio and skip formats without an address`() {
+        val root = AppJson.parseToJsonElement("""{"streamingData":{
+            "adaptiveFormats":[
+              {"itag":137,"url":"https://r1.googlevideo.com/videoplayback?itag=137","mimeType":"video/mp4; codecs=\"avc1.640028\"","bitrate":701270},
+              {"itag":140,"url":"https://r1.googlevideo.com/videoplayback?itag=140","mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":133829},
+              {"itag":251,"url":"https://r1.googlevideo.com/videoplayback?itag=251","mimeType":"audio/webm; codecs=\"opus\"","bitrate":172545},
+              {"itag":999,"mimeType":"audio/webm; codecs=\"opus\"","bitrate":9999999}
+            ],
+            "formats":[{"itag":18,"url":"https://r1.googlevideo.com/videoplayback?itag=18","mimeType":"video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"","bitrate":400000}]}}""")
+        assertEquals("https://r1.googlevideo.com/videoplayback?itag=251", YouTube.parseStream(root))
+        val muxed = AppJson.parseToJsonElement("""{"streamingData":{"adaptiveFormats":[{"itag":999,"mimeType":"audio/webm","bitrate":9999999}],
+            "formats":[{"itag":18,"url":"https://r1.googlevideo.com/videoplayback?itag=18","mimeType":"video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"","bitrate":400000}]}}""")
+        assertEquals("https://r1.googlevideo.com/videoplayback?itag=18", YouTube.parseStream(muxed))
+        assertNull(YouTube.parseStream(AppJson.parseToJsonElement("""{"playabilityStatus":{"status":"ERROR","reason":"Video unavailable"}}""")))
     }
 }

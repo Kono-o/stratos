@@ -145,13 +145,13 @@ private fun NowRow(modifier: Modifier = Modifier) {
     val position = shell.player.position.watch(0L)
     val done = if (now.durationMs > 0) (position / now.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
     val live by animateFloatAsState(if (now.playing) 1f else 0f, tween(260), label = "live")
-    val ink = lerp(Ink.Text, Ink.OnNeedle, live)
+    val ink = Ink.Glow
     Box(
         modifier.fillMaxWidth().height(66.dp).clip(RoundedCornerShape(Corner.Key)).drawBehind {
-            drawRect(lerp(Ink.Well, lerp(Ink.Needle, Color.Black, .1f), live))
+            drawRect(Brush.horizontalGradient(listOf(lerp(Ink.Glass, Ink.skin.spectrum[1], live * .44f), Ink.Glass)))
             if (live < 1f) edge(Corner.Key.toPx(), Ink.Line.copy(alpha = 1 - live))
             // The bottom edge measures the song.
-            ruler(72, 6, size.height - 8.dp.toPx(), 8.dp.toPx(), ink.copy(alpha = .28f), lerp(Ink.Needle, Ink.OnNeedle, live), 8.dp.toPx()) { i -> if (i <= done * 72) 1f else 0f }
+            ruler(72, 6, size.height - 8.dp.toPx(), 8.dp.toPx(), ink.copy(alpha = .28f), Ink.skin.spectrum[3], 8.dp.toPx()) { i -> if (i <= done * 72) 1f else 0f }
         }.pointerInput(Unit) {
             var side = 0f; var up = 0f; var axis = 0
             val speed = VelocityTracker()
@@ -183,7 +183,7 @@ private fun NowRow(modifier: Modifier = Modifier) {
     ) {
         Row(Modifier.fillMaxSize().padding(start = 7.dp, end = 2.dp, bottom = 9.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).clipToBounds().graphicsLayer { translationX = slide.value; alpha = 1f - (abs(slide.value) / size.width).coerceIn(0f, 1f) }, verticalAlignment = Alignment.CenterVertically) {
-                Art(track.art, Modifier.size(44.dp).clip(RoundedCornerShape(Corner.Art)))
+                Disc(track.art, Modifier.size(44.dp))
                 Column(Modifier.weight(1f).padding(start = 12.dp, end = 10.dp)) {
                     Text(track.title, Modifier.basicMarquee(iterations = if (now.playing) Int.MAX_VALUE else 1), ink, style = Type.Lit, maxLines = 1)
                     Text(track.artist, color = ink.copy(alpha = .8f), style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -253,7 +253,11 @@ fun Wheel(modifier: Modifier = Modifier, compact: Boolean = false) {
     val angle by animateFloatAsState(at / TURN_MS * 360f, if (held != null) tween(0) else tween(260, easing = LinearEasing), label = "turn")
     val grip by animateFloatAsState(if (held != null) 1f else 0f, spring(.6f, 400f), label = "grip")
     val done = if (now.durationMs > 0) (at / now.durationMs).coerceIn(0f, 1f) else 0f
-    val core = if (compact) .62f else .46f
+    fun toggle() {
+        if (shell.player.now.value.track != null) shell.player.toggle()
+        else shell.playSelection?.invoke() ?: shell.graph.say("Choose a song to play")
+    }
+    val core = if (compact) .73f else .56f
     val live by animateFloatAsState(if (now.playing) 1f else 0f, tween(260), label = "live")
 
     Box(
@@ -261,7 +265,7 @@ fun Wheel(modifier: Modifier = Modifier, compact: Boolean = false) {
             contentDescription = if (now.playing) "Pause. Turn to seek." else "Play. Turn to seek."
             stateDescription = "${clock(at.toLong())} of ${clock(now.durationMs)}"
             role = Role.Button
-            onClick(if (now.playing) "Pause" else "Play") { shell.player.toggle(); true }
+            onClick(if (now.playing) "Pause" else "Play") { toggle(); true }
             progressBarRangeInfo = ProgressBarRangeInfo(done, 0f..1f)
             setProgress { shell.player.seek((it * length).toLong()); true }
         }.pointerInput(now.track?.id) {
@@ -279,7 +283,7 @@ fun Wheel(modifier: Modifier = Modifier, compact: Boolean = false) {
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     if (!change.pressed) {
                         if (held != null) { shell.player.seek(spot.toLong()); held = null }
-                        else if (moved < viewConfiguration.touchSlop) shell.player.toggle()
+                        else if (moved < viewConfiguration.touchSlop) toggle()
                         break
                     }
                     moved += change.positionChange().getDistance()
@@ -307,13 +311,12 @@ fun Wheel(modifier: Modifier = Modifier, compact: Boolean = false) {
             wheel(done, angle, grip, push, core, compact, glow, live, now.playing || held != null, now.durationMs > 0)
         }
         AnimatedContent(now.playing, transitionSpec = { (fadeIn(tween(120)) + scaleIn(spring(.5f, 500f), .5f)) togetherWith (fadeOut(tween(80)) + scaleOut(tween(80), .5f)) }, label = "glyph") { on ->
-            Glyph(if (on) R.drawable.ic_pause else R.drawable.ic_play_arrow, Modifier.graphicsLayer { val s = 1 - push * .1f; scaleX = s; scaleY = s }, coreInk(live).copy(alpha = if (now.buffering) .4f else 1f), if (compact) 27.dp else 42.dp)
+            Glyph(if (on) R.drawable.ic_pause else R.drawable.ic_play_arrow, Modifier.graphicsLayer { val s = 1 - push * .1f; scaleX = s; scaleY = s }, Ink.OnNeedle.copy(alpha = if (now.buffering) .4f else 1f), if (compact) 27.dp else 42.dp)
         }
     }
 }
 
-/** Silver at rest, lit while playing, and the glyph stays readable on both. */
-fun coreInk(live: Float) = lerp(if (Ink.skin.light) Color.White else Color(0xFF060707), Ink.OnNeedle, live)
+
 
 /** A machined wheel in a dial of marks that light up as the song goes on. */
 fun DrawScope.wheel(done: Float, angle: Float, grip: Float, push: Float, core: Float, compact: Boolean, glow: Float, live: Float, awake: Boolean, ringed: Boolean) {
@@ -353,7 +356,7 @@ fun DrawScope.wheel(done: Float, angle: Float, grip: Float, push: Float, core: F
     val key = inner * (1 - push * .05f)
     if (glow > .02f) drawCircle(Brush.radialGradient(listOf(Ink.Needle.copy(alpha = .55f * glow), Color.Transparent), center, key * (1.4f + glow * .3f)), key * (1.4f + glow * .3f))
     drawCircle(Color.Black.copy(alpha = if (light) .25f else .75f), key + 2.dp.toPx())
-    val rest = if (light) listOf(Color(0xFF2B3032), Color(0xFF0B0D0E)) else listOf(Color(0xFFF1F6F6), Color(0xFFAEBBBC))
+    val rest = listOf(lerp(Ink.Needle, Color.White, .22f), lerp(Ink.Needle, Color.Black, .18f))
     val hot = listOf(lerp(Ink.Needle, Color.White, .12f), lerp(Ink.Needle, Color.Black, .16f))
     drawCircle(Brush.verticalGradient(listOf(lerp(rest[0], hot[0], live), lerp(rest[1], hot[1], live)), center.y - key, center.y + key), key)
     drawCircle(Brush.verticalGradient(listOf(Color.White.copy(alpha = .5f), Color.Transparent), center.y - key, center.y + key * .2f), key - hair / 2, style = Stroke(hair))
@@ -379,7 +382,12 @@ fun DeckScreen() {
             if (r > 0) { shape = RoundedCornerShape(topStart = Corner.Sheet * minOf(1f, r * 6), topEnd = Corner.Sheet * minOf(1f, r * 6)); clip = true }
         }.body().pointerInput(Unit) { detectTapGestures { } },
     ) {
-        val short = maxHeight < 720.dp
+        val short = maxHeight < 760.dp
+        val wheelSize = minOf(if (short) 148.dp else 174.dp, (maxWidth - 168.dp).coerceAtLeast(72.dp))
+        val tint by animateColorAsState(rememberTint(track.art)?.let { Color(it) } ?: Ink.Needle, tween(600), label = "album light")
+        Canvas(Modifier.fillMaxSize()) {
+            drawRect(Brush.radialGradient(listOf(tint.copy(alpha = .38f), Color.Transparent), Offset(center.x, size.height * .3f), size.width * .8f))
+        }
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth().then(pull).padding(top = 6.dp, bottom = 10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                 IconKey(R.drawable.ic_keyboard_arrow_down, "Close player", size = 44.dp, glyph = 24.dp) { shell.playerOpen = false }
@@ -409,15 +417,15 @@ fun DeckScreen() {
 
             Row(Modifier.fillMaxWidth().padding(top = if (short) 4.dp else 10.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    IconKey(R.drawable.ic_skip_previous, "Previous", Modifier.size(74.dp, if (short) 58.dp else 68.dp), glyph = 30.dp) { shell.player.previous() }
-                    IconKey(R.drawable.ic_shuffle, "Shuffle", Modifier.size(74.dp, 50.dp).semantics { stateDescription = if (now.shuffle) "On" else "Off" }, now.shuffle) { shell.player.toggleShuffle() }
+                    IconKey(R.drawable.ic_skip_previous, "Previous", Modifier.size(60.dp), glyph = 30.dp) { shell.player.previous() }
+                    IconKey(R.drawable.ic_shuffle, "Shuffle", Modifier.size(60.dp, 48.dp).semantics { stateDescription = if (now.shuffle) "On" else "Off" }, now.shuffle) { shell.player.toggleShuffle() }
                 }
-                Wheel(Modifier.size(if (short) 156.dp else 196.dp))
+                Wheel(Modifier.size(wheelSize))
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    IconKey(R.drawable.ic_skip_next, "Next", Modifier.size(74.dp, if (short) 58.dp else 68.dp), glyph = 30.dp) { shell.player.next() }
+                    IconKey(R.drawable.ic_skip_next, "Next", Modifier.size(60.dp), glyph = 30.dp) { shell.player.next() }
                     IconKey(
                         if (now.repeat == Player.REPEAT_MODE_ONE) R.drawable.ic_repeat_one else R.drawable.ic_repeat, "Repeat",
-                        Modifier.size(74.dp, 50.dp).semantics { stateDescription = when (now.repeat) { Player.REPEAT_MODE_ONE -> "One song"; Player.REPEAT_MODE_ALL -> "All"; else -> "Off" } },
+                        Modifier.size(60.dp, 48.dp).semantics { stateDescription = when (now.repeat) { Player.REPEAT_MODE_ONE -> "One song"; Player.REPEAT_MODE_ALL -> "All"; else -> "Off" } },
                         now.repeat != Player.REPEAT_MODE_OFF,
                     ) { shell.player.cycleRepeat() }
                 }
@@ -475,8 +483,11 @@ fun LikeKey(track: Track, size: Dp) {
     }
 }
 
-enum class Visual(val label: String) { Record("Record"), Dots("Dots"), Cover("Cover"), Chrome("Chrome"), Beams("Beams"), Steps("Steps") }
+enum class Visual(val label: String) { Record("Record"), Dots("Dots"), Cover("Cover"), Chrome("Chrome"), Beams("Beams"), Steps("Steps"), CD("Picture CD") }
 val visuals = Visual.entries.filter { it != Visual.Chrome || canShade }
+
+// A new install starts on the last visual, even on phones without the Chrome shader.
+fun visualIndex(saved: Int) = Math.floorMod(saved, visuals.size)
 
 /** The picture on the glass. Tap or swipe to change what it shows. */
 @Composable
@@ -485,12 +496,12 @@ private fun Screen() {
     val now = shell.player.now.watch(shell.player.now.value)
     val track = now.track ?: return
     val prefs = shell.graph.prefs
-    val chosen = visuals[prefs.settings.watch(prefs.settings.value).visual % visuals.size]
+    val chosen = visuals[visualIndex(prefs.settings.watch(prefs.settings.value).visual)]
     val meter = rememberMeter(now.playing)
     val tape = shell.player.tape.watch(shell.player.tape.value)
     val position = shell.player.position.watch(0L)
     val at = if (now.durationMs > 0) (position / now.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-    fun change(by: Int) = prefs.update { it.copy(visual = (it.visual % visuals.size + by + visuals.size) % visuals.size) }
+    fun change(by: Int) = prefs.update { it.copy(visual = visualIndex(it.visual + by)) }
     // Says what it's called when it changes, then gets out of the way.
     var named by remember { mutableStateOf(false) }
     val last = remember { mutableStateOf(chosen) }
@@ -506,6 +517,22 @@ private fun Screen() {
             BoxWithConstraints(Modifier.fillMaxSize(), Alignment.Center) {
                 val cols = 60; val rows = (cols * (maxHeight / maxWidth)).toInt().coerceIn(20, 110)
                 when (visual) {
+                    Visual.CD -> {
+                        val tint by animateColorAsState(rememberTint(track.art)?.let { Color(it) } ?: Ink.Needle, label = "tray")
+                        Canvas(Modifier.fillMaxSize()) {
+                            meter.frame
+                            drawRect(Brush.radialGradient(listOf(tint, Ink.Glass), center, size.maxDimension * .71f))
+                            // The spectrum wraps round the platter in two mirrored arcs.
+                            val r = size.minDimension * .43f
+                            for (i in 0 until 120) rotate(i * 3f) {
+                                val band = meter.bands[abs(i % 60 - 30) * (meter.bands.size - 1) / 30]
+                                val h = r * (.02f + .11f * band)
+                                drawLine(if (i < at * 120) Ink.skin.spectrum[3] else Color.White.copy(alpha = .44f),
+                                    Offset(center.x, center.y - r), Offset(center.x, center.y - r - h), 1.5.dp.toPx())
+                            }
+                        }
+                        Disc(track.art, Modifier.size(minOf(maxWidth, maxHeight) * .81f)) { meter.frame; meter.time * 26f }
+                    }
                     Visual.Dots -> {
                         val dots = rememberDots(track.art, cols, rows)
                         if (dots == null) DotPicture(null, cols, rows, Modifier.fillMaxSize())
@@ -553,7 +580,7 @@ private fun Tape(modifier: Modifier = Modifier) {
     val grip by animateFloatAsState(if (held != null) 1f else 0f, spring(.5f, 500f), label = "grip")
     Column(modifier.fillMaxWidth()) {
         Canvas(
-            Modifier.fillMaxWidth().height(54.dp).semantics {
+            Modifier.fillMaxWidth().well().padding(horizontal = 14.dp, vertical = 6.dp).height(38.dp).semantics {
                 contentDescription = "Seek"
                 stateDescription = "${clock(position)} of ${clock(duration)}"
                 progressBarRangeInfo = ProgressBarRangeInfo(at, 0f..1f)
@@ -586,7 +613,7 @@ private fun Tape(modifier: Modifier = Modifier) {
             drawPath(Path().apply { moveTo(x - head, 0f); lineTo(x + head, 0f); lineTo(x + head, head * .9f); lineTo(x, head * 2f); lineTo(x - head, head * .9f); close() }, Ink.Needle)
         }
         Row(Modifier.fillMaxWidth().padding(top = 5.dp), Arrangement.SpaceBetween, Alignment.Bottom) {
-            Text(digits((at * duration).toLong()), color = Ink.Text, style = Type.big(27))
+            Text(digits((at * duration).toLong()), color = Ink.Text, style = Type.Lit)
             Text(if (now.durationMs > 0) digits(now.durationMs) else "", Modifier.padding(bottom = 3.dp), Ink.Soft, style = Type.Lit)
         }
     }

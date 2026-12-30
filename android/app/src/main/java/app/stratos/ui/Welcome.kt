@@ -51,11 +51,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -143,13 +141,10 @@ private fun Start(onDone: () -> Unit) {
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val short = maxHeight < 700.dp
-        // The metal melts into the page below it.
-        Chrome(rememberMeter(true), Modifier.fillMaxWidth().height(maxHeight * .6f).drawWithContent {
-            drawContent()
-            drawRect(Brush.verticalGradient(0f to Ink.skin.top.copy(alpha = 0f), .62f to Ink.skin.top.copy(alpha = 0f), 1f to Ink.skin.top))
-        }) { 1.9f - 1.5f * turn.value + 3.4f * burst.value }
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Spacer(Modifier.weight(1f))
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Glass(Modifier.padding(top = 14.dp, bottom = 12.dp).weight(1f).fillMaxWidth(), radius = Corner.Sheet) {
+                Chrome(rememberMeter(true), Modifier.fillMaxSize()) { 1.9f - 1.5f * turn.value + 3.4f * burst.value }
+            }
             Icon(painterResource(R.drawable.wordmark), "Stratos", Modifier.height(if (short) 80.dp else 100.dp), Ink.Text)
             Text("Stream, save and collect music in a player that's fun to hold.", Modifier.padding(top = 4.dp).widthIn(max = 300.dp), Ink.Soft, style = Type.Body, textAlign = TextAlign.Center)
             Box(
@@ -184,9 +179,9 @@ private fun Start(onDone: () -> Unit) {
                 Alignment.Center,
             ) {
                 Canvas(Modifier.fillMaxSize()) { wheel(turn.value, turn.value * 270f, 0f, 0f, .46f, false, turn.value * .8f, turn.value, true, true) }
-                Glyph(R.drawable.ic_play_arrow, tint = coreInk(turn.value), size = 40.dp)
+                Glyph(R.drawable.ic_play_arrow, tint = Ink.OnNeedle, size = 40.dp)
             }
-            Text("Turn the wheel to start", Modifier.padding(top = 14.dp, bottom = if (short) 18.dp else 34.dp).graphicsLayer { alpha = 1 - turn.value }, Ink.Text, style = Type.Tab)
+            Text("Tap or turn the wheel to start", Modifier.padding(top = 14.dp, bottom = if (short) 18.dp else 34.dp).graphicsLayer { alpha = 1 - turn.value }, Ink.Text, style = Type.Tab)
         }
     }
 }

@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import app.stratos.R
 import app.stratos.source.MusicBrainz
+import app.stratos.source.YouTube
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -174,7 +175,7 @@ private fun AddMusic() {
     Text("Add music", Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp), style = Type.Section)
     SettingRow("New playlist", icon = R.drawable.ic_playlist_add) { shell.sheet = Sheet.NewPlaylist() }
     SettingRow("Import audio files", "Copies them into Stratos so they always work offline", icon = R.drawable.ic_upload_file) { shell.importFiles() }
-    SettingRow("Add from a link", "Recordings published under an open licence", icon = R.drawable.ic_link) { shell.sheet = Sheet.Link() }
+    SettingRow("Add from a link", "YouTube, or recordings published under an open licence", icon = R.drawable.ic_link) { shell.sheet = Sheet.Link() }
     SettingRow("Connect a music server", "Navidrome, Funkwhale and other Subsonic servers", icon = R.drawable.ic_dns) { shell.sheet = null; shell.go(SourcesRoute) }
 }
 
@@ -187,11 +188,12 @@ private fun AddLink(start: String) {
     val session = shell.cloud.session.watch(null)
     Column(Modifier.padding(horizontal = Gutter), Arrangement.spacedBy(14.dp)) {
         Text("Add from a link", style = Type.Section)
-        Text("Paste a page from Wikimedia Commons, the Internet Archive, or another site yt-dlp can read. Stratos adds it if the uploader gave it a Creative Commons or public domain licence.", color = Ink.Soft, style = Type.Body)
-        if (session == null) return@Column Action("Sign in to add links", Modifier.fillMaxWidth()) { shell.sheet = null; shell.go(AuthRoute()) }
+        Text("Paste a YouTube link to play and save that video. Pages from Wikimedia Commons, the Internet Archive and other sites work too when the uploader gave the recording a Creative Commons or public domain licence.", color = Ink.Soft, style = Type.Body)
+        val youtube = remember(link) { YouTube.videoId(link) != null }
         Field(link, { link = it.trim() }, "https://", keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri))
         problem?.let { Text(it, style = Type.Body) }
-        Action(if (busy) "Checking the licence" else "Add to library", Modifier.fillMaxWidth(), enabled = link.startsWith("https://") && !busy) {
+        if (session == null && !youtube) return@Column Action("Sign in to add links from other sites", Modifier.fillMaxWidth()) { shell.sheet = null; shell.go(AuthRoute()) }
+        Action(if (busy) "Looking it up" else "Add to library", Modifier.fillMaxWidth(), enabled = link.startsWith("https://") && !busy) {
             busy = true; problem = null
             shell.scope.launchCatching({ problem = explain(it); busy = false }) {
                 val (track) = shell.catalog.resolve(link)

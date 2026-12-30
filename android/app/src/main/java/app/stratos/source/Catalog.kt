@@ -46,6 +46,9 @@ class Catalog(private val library: Library, private val prefs: Prefs) {
         var state = SearchResults(query, library = library.search(query))
         suspend fun change(edit: (SearchResults) -> SearchResults) = lock.withLock { state = edit(state); send(state) }
         val jobs = buildList<Pair<String, suspend () -> Unit>> {
+            if (settings.youtube) {
+                add("YouTube" to { val t = YouTube.search(query); library.remember(t); change { it.copy(tracks = it.tracks + t) } })
+            }
             if (settings.audius) {
                 add("Audius" to { val t = Audius.searchTracks(query); library.remember(t); change { it.copy(tracks = it.tracks + t) } })
                 add("Audius" to { val a = Audius.searchArtists(query); change { it.copy(artists = it.artists + a) } })
@@ -119,6 +122,7 @@ class Catalog(private val library: Library, private val prefs: Prefs) {
             "audius" -> Audius.streamUrl(key)
             "ia" -> Archive.streamUrl(key)
             "server" -> requireServer().streamUrl(key)
+            "yt" -> YouTube.streamUrl(key)
             "link" -> resolve(key).second
             else -> error("This file is no longer on your device")
         }
@@ -127,8 +131,12 @@ class Catalog(private val library: Library, private val prefs: Prefs) {
     fun art(address: String?): String? =
         if (address?.startsWith("server-art:") == true) server?.coverUrl(address.substringAfter(':')) else address
 
-    /** The backend runs yt-dlp and only answers for recordings published under an open licence. */
+    /**
+     * YouTube links are read on the phone. Anything else goes to the backend, which runs yt-dlp and
+     * only answers for recordings published under an open licence.
+     */
     suspend fun resolve(link: String): Pair<Track, String> {
+        YouTube.videoId(link)?.let { return YouTube.resolve(it) }
         if (BuildConfig.SITE_URL.isEmpty()) error("Link imports aren't set up in this build")
         val body = buildJsonObject { put("url", link) }.toString().toRequestBody("application/json".toMediaType())
         val token = prefs.session.value?.token ?: error("Sign in to add music from a link")

@@ -3,6 +3,7 @@ package app.stratos.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,8 +22,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.drawWithContent
 import kotlin.math.PI
 import kotlin.math.roundToInt
@@ -191,9 +194,19 @@ private fun Results(r: SearchResults, padding: PaddingValues) {
         }
     }
 
+    val list = rememberLazyListState()
+    var dragged by remember(r.query) { mutableStateOf(false) }
+    LaunchedEffect(list, r.query) { list.interactionSource.interactions.collect { if (it is DragInteraction.Start) dragged = true } }
+    val total = r.library.size + r.tracks.size + r.albums.size + r.artists.size
+    LaunchedEffect(total) {
+        // A slow source adds its songs above the section that's already on screen. Left alone the list
+        // stays pinned to that section and the new results sit hidden above it, so come back to the top.
+        if (!dragged && list.firstVisibleItemIndex > 0) list.scrollToItem(0)
+    }
+
     Column(Modifier.fillMaxSize()) {
         Tabs(listOf("All", "Songs", "Albums", "Artists", "People"), shell.searchTab, Modifier.padding(top = 12.dp)) { shell.searchTab = it }
-        LazyColumn(Modifier.weight(1f), contentPadding = padding) {
+        LazyColumn(Modifier.weight(1f), list, contentPadding = padding) {
             val songs = r.tracks.filter { t -> r.library.none { it.id == t.id } }
             when (shell.searchTab) {
                 0 -> {

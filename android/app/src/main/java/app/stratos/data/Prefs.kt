@@ -17,6 +17,7 @@ data class Settings(
     val lyrics: Boolean = true,
     val audius: Boolean = true,
     val archive: Boolean = true,
+    val youtube: Boolean = true,
     val server: Server? = null,
     val searches: List<String> = emptyList(),
     /** "dark", "light" or "auto". */
@@ -41,7 +42,8 @@ class Prefs(context: Context) {
     private inline fun <reified T> read(key: String): T? =
         store.getString(key, null)?.let { runCatching { AppJson.decodeFromString<T>(it) }.getOrNull() }
 
-    private val state = MutableStateFlow(read<Settings>("settings") ?: Settings())
+    // Keep the serialized defaults above for earlier installs that omitted unchanged fields.
+    private val state = MutableStateFlow(read<Settings>("settings") ?: Settings(mode = "light", colour = "violet", visual = -1))
     val settings: StateFlow<Settings> = state
     fun update(change: (Settings) -> Settings) {
         state.update(change)
