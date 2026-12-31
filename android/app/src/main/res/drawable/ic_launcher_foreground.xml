@@ -1,5 +1,18 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:pathData="M66.04,41.96 V35.08 L60.88,29.92 H47.12 L41.96,35.08 V48.84 L47.12,54 H60.88 L66.04,59.16 V72.92 L60.88,78.08 H47.12 L41.96,72.92 V66.04" android:strokeColor="#E8EFEF" android:strokeWidth="4.82" android:strokeLineJoin="miter" />
-    <path android:pathData="M48.32,41.96 a5.68,5.68 0 1,0 11.35,0 a5.68,5.68 0 1,0 -11.35,0 Z M48.32,66.04 a5.68,5.68 0 1,0 11.35,0 a5.68,5.68 0 1,0 -11.35,0 Z" android:fillColor="#E0283C" />
-</vector>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The 120px tile starts at (48,28) in the original 194x165 image.
+         Center it in the 72dp visible area of the 108dp adaptive canvas. -->
+    <item>
+        <inset android:insetLeft="-10%" android:insetTop="1.1111%"
+            android:insetRight="2.2222%" android:insetBottom="7.2222%">
+            <bitmap android:src="@drawable/stratos_art" android:gravity="fill" android:filter="true" />
+        </inset>
+    </item>
+    <!-- Hide the screenshot outside the black tile for every launcher mask. -->
+    <item>
+        <vector android:width="108dp" android:height="108dp"
+            android:viewportWidth="180" android:viewportHeight="180">
+            <path android:fillColor="#000000" android:fillType="evenOdd"
+                android:pathData="M0,0H180V180H0Z M40,40H140V140H40Z" />
+        </vector>
+    </item>
+</layer-list>
