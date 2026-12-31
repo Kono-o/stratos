@@ -72,7 +72,7 @@ data class Track(
     /** All the genres and descriptive tags together, without repeats. */
     val allGenres: List<String> get() = (genres + listOfNotNull(genre) + tags).map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
 
-    private companion object { val YEAR = Regex("""\b(1[5-9]\d{2}|20\d{2})\b""") }
+    companion object { private val YEAR = Regex("""\b(1[5-9]\d{2}|20\d{2})\b""") }
 }
 
 @Serializable
