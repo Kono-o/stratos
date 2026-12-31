@@ -67,8 +67,8 @@ object YouTube {
         val context: JsonObjectBuilder.() -> Unit,
     )
 
-    // In the order they are tried: the client yt-dlp uses for streams with direct addresses, then a
-    // headset client that uses the fresh visitor, and a creator client that works even without one.
+    // The creator client works without a visitor, so it is tried first on a cold start. The vision
+    // client offers the highest bitrate with a visitor, and the headset one is a second fallback.
     private val BROWSERS = listOf(
         Browser("101", CLIENT_VERSION, AGENT) {
             put("clientName", "VISIONOS"); put("clientVersion", CLIENT_VERSION)
@@ -146,6 +146,22 @@ object YouTube {
     }
 
     private fun validPlaylistId(id: String) = id.length in 10..80 && id.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+    private fun validAlbumId(id: String) = id.startsWith("MPREb_") && id.length in 8..80 && id.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+
+    /**
+     * The key an album or playlist link stands for: `MPREb_…` for a YouTube Music album page, or
+     * `VL…` for a playlist. Single video links are left to [videoId].
+     */
+    fun albumKey(link: String): String? {
+        val url = link.trim().toHttpUrlOrNull() ?: return null
+        if (url.scheme != "https" && url.scheme != "http") return null
+        val host = url.host.lowercase().removePrefix("www.").removePrefix("m.").removePrefix("music.")
+        val path = url.pathSegments.filter { it.isNotEmpty() }
+        if (host == "youtube.com" && path.size == 2 && path[0] == "browse") {
+            path[1].takeIf(::validAlbumId)?.let { return it }
+        }
+        return playlistId(link)?.let { "VL$it" }
+    }
 
     fun watchUrl(id: String) = "$SITE/watch?v=$id"
 
@@ -158,7 +174,6 @@ object YouTube {
             put("query", q)
         }
         val root = post("search", body, WEB_AGENT, "1", WEB_VERSION)
-        root["responseContext"]?.get("visitorData").text?.let { visitor = it }
         return parseSearch(root, limit).map { track(it.id, it.title, it.channel, it.seconds) }
     }
 
@@ -201,13 +216,19 @@ object YouTube {
 
     private suspend fun musicAlbum(id: String): Pair<Album, List<Track>> {
         val root = musicPost("browse", buildJsonObject { music(); put("browseId", id) })
-        val header = all(root, "musicResponsiveHeaderRenderer").firstOrNull() ?: error("This album is no longer available")
+        val header = all(root, "musicResponsiveHeaderRenderer").firstOrNull()
+        if (header == null) {
+            val alert = alertMessage(root)
+            error(if (alert != null) "YouTube couldn't open this album: $alert" else "This album is no longer available")
+        }
         val title = runs(header["title"]).ifBlank { "Untitled album" }
         val artist = runs(header["straplineTextOne"]).ifBlank { "YouTube" }
         val year = runs(header["subtitle"]).split("•").map { it.trim() }.firstOrNull { YEAR.matches(it) }
         val art = thumb(header["thumbnail"]?.get("musicThumbnailRenderer")?.get("thumbnail")?.get("thumbnails"))
         val album = Album("yt:$id", title, artist, art = art, year = year)
-        return album to parseAlbumTracks(root, album)
+        val tracks = parseAlbumTracks(root, album)
+        if (tracks.isEmpty()) error("This album has no playable songs")
+        return album to tracks
     }
 
     /** The song rows of an album page. Each row is a title, artist, play count, length and video id. */
@@ -228,7 +249,12 @@ object YouTube {
     /** A playlist or album from an ordinary YouTube list link, read a page of songs at a time. */
     suspend fun playlist(id: String): Pair<Album, List<Track>> {
         if (!validPlaylistId(id)) error("That isn't a YouTube playlist link")
-        val root = post("browse", buildJsonObject { web(); put("browseId", "VL$id") }, WEB_AGENT, "1", WEB_VERSION)
+        val root = try {
+            post("browse", buildJsonObject { web(); put("browseId", "VL$id") }, WEB_AGENT, "1", WEB_VERSION)
+        } catch (e: HttpError) {
+            if (e.code == 400 || e.code == 404) error("This playlist isn't available. It may be private, deleted or unsupported.")
+            throw e
+        }
         val videos = videoLockups(root).toMutableList()
         val seen = videos.mapNotNullTo(mutableSetOf()) { it["contentId"].text }
         var token = continuation(root)
@@ -244,6 +270,10 @@ object YouTube {
             videos += more
             token = continuation(next)
             pages++
+        }
+        if (videos.isEmpty()) {
+            val alert = alertMessage(root)
+            error(if (alert != null) "YouTube couldn't open this playlist: $alert" else "This playlist has no playable songs, or it is private or unavailable")
         }
         return parsePlaylist(root, videos, id)
     }
@@ -284,6 +314,11 @@ object YouTube {
         return null
     }
 
+    private fun alertMessage(root: JsonElement): String? =
+        all(root, "alertRenderer").firstNotNullOfOrNull { alert ->
+            runs(alert["text"]).ifBlank { alert["text"]?.get("simpleText").text.orEmpty() }.takeIf { it.isNotBlank() }
+        }
+
     private fun thumb(thumbnails: JsonElement?): String? =
         thumbnails.items.maxByOrNull { it["width"].number ?: 0.0 }?.get("url").text
 
@@ -306,17 +341,45 @@ object YouTube {
     )
 
     fun parseSearch(root: JsonElement, limit: Int = 15): List<Video> {
-        val found = mutableListOf<JsonElement>()
-        collect(root, "videoRenderer", found)
-        return found.mapNotNull { v ->
-            val id = v["videoId"].text?.takeIf(::validId) ?: return@mapNotNull null
-            // Live broadcasts have no length and can't be fetched as a single stream.
-            val seconds = seconds(v["lengthText"]?.get("simpleText").text) ?: return@mapNotNull null
-            val title = runs(v["title"]).ifEmpty { v["title"]?.get("simpleText").text.orEmpty() }
-            if (title.isBlank()) return@mapNotNull null
-            val channel = runs(v["ownerText"]).ifEmpty { runs(v["longBylineText"]) }.ifEmpty { runs(v["shortBylineText"]) }
-            Video(id, title, channel, seconds)
-        }.distinctBy { it.id }.take(limit)
+        val found = mutableListOf<Video>()
+        // Results come as classic video rows and, in music shelves and newer layouts, as lockups in
+        // the order they appear. Playlists, mixes and live items have no length and are skipped.
+        fun visit(element: JsonElement?) {
+            when (element) {
+                is JsonObject -> {
+                    element["videoRenderer"]?.let(::searchVideo)?.let { found += it }
+                    element["lockupViewModel"]?.let(::searchLockup)?.let { found += it }
+                    element.forEach { (name, value) ->
+                        if (name != "videoRenderer" && name != "lockupViewModel") visit(value)
+                    }
+                }
+                is JsonArray -> element.forEach(::visit)
+                else -> Unit
+            }
+        }
+        visit(root)
+        return found.distinctBy { it.id }.take(limit)
+    }
+
+    private fun searchVideo(v: JsonElement): Video? {
+        val id = v["videoId"].text?.takeIf(::validId) ?: return null
+        // Live broadcasts have no length and can't be fetched as a single stream.
+        val seconds = seconds(v["lengthText"]?.get("simpleText").text) ?: return null
+        val title = runs(v["title"]).ifEmpty { v["title"]?.get("simpleText").text.orEmpty() }
+        if (title.isBlank()) return null
+        val channel = runs(v["ownerText"]).ifEmpty { runs(v["longBylineText"]) }.ifEmpty { runs(v["shortBylineText"]) }
+        return Video(id, title, channel, seconds)
+    }
+
+    private fun searchLockup(lock: JsonElement): Video? {
+        if (lock["contentType"].text != "LOCKUP_CONTENT_TYPE_VIDEO") return null
+        val id = lock["contentId"].text?.takeIf(::validId) ?: return null
+        val meta = lock["metadata"]?.get("lockupMetadataViewModel") ?: return null
+        val title = meta["title"]?.get("content").text ?: return null
+        val channel = meta["metadata"]?.get("contentMetadataViewModel")?.get("metadataRows").items.firstOrNull()
+            ?.get("metadataParts").items.firstOrNull()?.get("text")?.get("content").text.orEmpty()
+        val seconds = all(lock, "thumbnailBadgeViewModel").firstNotNullOfOrNull { seconds(it["text"].text) } ?: return null
+        return Video(id, title, channel, seconds)
     }
 
     /** Metadata and a playable address for one video, both from the same lookup. */
@@ -342,8 +405,10 @@ object YouTube {
     }
 
     /**
-     * Finds a playable response, trying the cached visitor, a freshly read one, then independent
-     * clients. YouTube gates one client or visitor without warning; another one usually works.
+     * Finds a playable response. The creator client hands out direct AAC audio even without a
+     * visitor, so a cold start skips the watch page; if it is refused, the vision client is tried
+     * with the remembered or a freshly read visitor, then the headset client. YouTube gates one
+     * client or visitor without warning; another one usually works.
      */
     private suspend fun player(id: String): JsonElement {
         var lastRoot: JsonElement? = null
@@ -351,10 +416,7 @@ object YouTube {
         suspend fun tryBrowser(browser: Browser, token: String?): JsonElement? = try {
             val root = request(id, browser, token)
             lastRoot = root
-            if (root["playabilityStatus"]?.get("status").text == "OK" && parseStream(root) != null) {
-                root["responseContext"]?.get("visitorData").text?.takeIf { it.isNotBlank() }?.let { visitor = it }
-                root
-            } else null
+            if (root["playabilityStatus"]?.get("status").text == "OK" && parseStream(root) != null) root else null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -362,16 +424,18 @@ object YouTube {
             null
         }
 
-        var root = tryBrowser(BROWSERS.first(), visitor)
+        val (vision, headset, creator) = BROWSERS
+        var root = tryBrowser(creator, null)
+        if (root == null) visitor?.let { token -> root = tryBrowser(vision, token) }
         if (root == null) {
             val before = visitor
             val fresh = freshVisitor(id)
-            if (fresh != null && fresh != before) root = tryBrowser(BROWSERS.first(), fresh)
+            if (fresh != null && fresh != before) root = tryBrowser(vision, fresh)
             if (root == null) {
-                for (browser in BROWSERS.drop(1)) {
-                    root = tryBrowser(browser, visitor)
-                    if (root == null && visitor != null) root = tryBrowser(browser, null)
-                    if (root != null) break
+                val token = fresh ?: visitor
+                if (token != null) {
+                    root = tryBrowser(creator, token)
+                    if (root == null) root = tryBrowser(headset, token)
                 }
             }
         }
@@ -450,8 +514,11 @@ object YouTube {
                 // Uses this source's own client, which keeps lookup and playback on the same address family.
                 client.newCall(builder.build()).await().use { response ->
                     val text = response.body.string()
-                    if (!response.isSuccessful) throw HttpError(response.code, text.take(200).ifBlank { "YouTube refused the request (${response.code})" })
-                    return AppJson.parseToJsonElement(text.ifBlank { "null" })
+                    if (!response.isSuccessful) throw HttpError(response.code, httpMessage(response.code))
+                    val root = AppJson.parseToJsonElement(text.ifBlank { "null" })
+                    // Search, music and player answers all carry a visitor YouTube accepts for playback.
+                    root["responseContext"]?.get("visitorData").text?.let { visitor = it }
+                    return root
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -463,6 +530,13 @@ object YouTube {
             }
         }
         throw failure ?: IOException("YouTube didn't answer")
+    }
+
+    fun httpMessage(code: Int): String = when (code) {
+        429 -> "YouTube is getting too many requests. Try again in a moment."
+        408, 500, 502, 503, 504 -> "YouTube is having trouble right now. Try again in a moment."
+        404 -> "YouTube couldn't find that."
+        else -> "YouTube refused the request ($code)"
     }
 
     /**

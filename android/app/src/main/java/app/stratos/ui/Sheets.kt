@@ -187,7 +187,7 @@ private fun AddLink(start: String) {
     var problem by remember { mutableStateOf<String?>(null) }
     val session = shell.cloud.session.watch(null)
     val video = remember(link) { YouTube.videoId(link) }
-    val playlist = remember(link) { video == null && YouTube.playlistId(link) != null }
+    val playlist = remember(link) { video == null && YouTube.albumKey(link) != null }
     Column(Modifier.padding(horizontal = Gutter), Arrangement.spacedBy(14.dp)) {
         Text("Add from a link", style = Type.Section)
         Text("Paste a YouTube video, album or playlist link to play and save it. Pages from Wikimedia Commons, the Internet Archive and other sites work too when the uploader gave the recording a Creative Commons or public domain licence.", color = Ink.Soft, style = Type.Body)

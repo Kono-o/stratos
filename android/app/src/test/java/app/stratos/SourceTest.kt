@@ -95,6 +95,25 @@ class SourceTest {
         )) assertNull(link, YouTube.playlistId(link))
     }
 
+    @Test fun `youtube album and playlist links give up their album key`() {
+        assertEquals("MPREb_tc3z4MYeOpY", YouTube.albumKey("https://music.youtube.com/browse/MPREb_tc3z4MYeOpY"))
+        assertEquals("MPREb_tc3z4MYeOpY", YouTube.albumKey("https://music.youtube.com/browse/MPREb_tc3z4MYeOpY?si=abc"))
+        assertEquals("MPREb_tc3z4MYeOpY", YouTube.albumKey("https://www.youtube.com/browse/MPREb_tc3z4MYeOpY"))
+        assertEquals("VLOLAK5uy_k1234567890", YouTube.albumKey("https://music.youtube.com/playlist?list=OLAK5uy_k1234567890"))
+        assertEquals("VLPLSbDLF8wQ3oKcstd9ybCSv2lNm_8NTYkI", YouTube.albumKey("https://www.youtube.com/playlist?list=PLSbDLF8wQ3oKcstd9ybCSv2lNm_8NTYkI"))
+        for (link in listOf(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL1234567890",
+            "https://youtu.be/dQw4w9WgXcQ",
+            "https://music.youtube.com/browse/MPREb_",
+            "https://music.youtube.com/browse/MPREb_bad!",
+            "https://music.youtube.com/browse/UC1234567890",
+            "https://music.youtube.com/browse/MPREb_tc3z4MYeOpY/extra",
+            "https://example.com/browse/MPREb_tc3z4MYeOpY",
+            "ftp://music.youtube.com/browse/MPREb_tc3z4MYeOpY",
+            "not a link", "",
+        )) assertNull(link, YouTube.albumKey(link))
+    }
+
     @Test fun `youtube album search results become albums`() {
         val root = AppJson.parseToJsonElement("""{"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[
             {"musicShelfRenderer":{"contents":[
@@ -272,6 +291,37 @@ class SourceTest {
         assertEquals("https://www.youtube.com/watch?v=a5uQMwRMHcs", track.page)
         assertEquals(340_000L, track.durationMs)
         assertTrue(track.canSave)
+    }
+
+    @Test fun `youtube search reads video lockups in order next to classic rows`() {
+        fun lockup(id: String, title: String, channel: String, badge: String, type: String = "LOCKUP_CONTENT_TYPE_VIDEO") =
+            """{"lockupViewModel":{"contentType":"$type","contentId":"$id",
+                "metadata":{"lockupMetadataViewModel":{"title":{"content":"$title"},
+                  "metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[{"text":{"content":"$channel"}}]}]}}}},
+                "contentImage":{"thumbnailViewModel":{"overlays":[{"thumbnailOverlayBadgeViewModel":{"thumbnailBadges":[{"thumbnailBadgeViewModel":{"text":"$badge"}}]}}]}}}}"""
+        val root = AppJson.parseToJsonElement("""{"contents":[{"horizontalShelfViewModel":{"items":[
+            ${lockup("a5uQMwRMHcs", "Daft Punk - Instant Crush", "Daft Punk", "5:40")},
+            ${lockup("PL1234567890", "A playlist", "Someone", "12 songs", "LOCKUP_CONTENT_TYPE_PLAYLIST")},
+            ${lockup("jfKfPfyJRdk", "Live radio", "Lofi Girl", "LIVE")}
+        ]}},{"itemSectionRenderer":{"contents":[
+            {"videoRenderer":{"videoId":"FGBhQbmPwH8","title":{"runs":[{"text":"One More Time"}]},"ownerText":{"runs":[{"text":"Daft Punk"}]},"lengthText":{"simpleText":"5:20"}}},
+            {"videoRenderer":{"videoId":"a5uQMwRMHcs","title":{"runs":[{"text":"Duplicate result"}]},"lengthText":{"simpleText":"5:40"}}}
+        ]}}]}""")
+        val found = YouTube.parseSearch(root)
+        assertEquals(listOf("a5uQMwRMHcs", "FGBhQbmPwH8"), found.map { it.id })
+        assertEquals("Daft Punk - Instant Crush", found[0].title)
+        assertEquals("Daft Punk", found[0].channel)
+        assertEquals(340L, found[0].seconds)
+        assertEquals("One More Time", found[1].title)
+        assertEquals(320L, found[1].seconds)
+        assertEquals(1, YouTube.parseSearch(root, limit = 1).size)
+    }
+
+    @Test fun `youtube refusals are reported in plain words`() {
+        assertTrue("too many" in YouTube.httpMessage(429))
+        assertTrue("trouble" in YouTube.httpMessage(503))
+        assertTrue("find" in YouTube.httpMessage(404))
+        assertTrue("403" in YouTube.httpMessage(403))
     }
 
     @Test fun `youtube titles lose upload clutter but not the song`() {

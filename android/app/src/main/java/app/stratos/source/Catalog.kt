@@ -178,8 +178,8 @@ class Catalog(private val library: Library, private val prefs: Prefs) {
 
     /** A YouTube playlist or album link, read on the phone as an album. */
     suspend fun linkAlbum(link: String): Pair<Album, List<Track>> {
-        val id = YouTube.playlistId(link) ?: error("That isn't a YouTube album or playlist link")
-        return album("yt:VL$id")
+        val key = YouTube.albumKey(link) ?: error("That isn't a YouTube album or playlist link")
+        return album("yt:$key")
     }
 
     fun forgetServer() = shelves.keys.removeAll { "server" in it }
