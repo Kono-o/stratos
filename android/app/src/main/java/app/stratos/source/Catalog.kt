@@ -117,6 +117,20 @@ class Catalog(private val library: Library, private val prefs: Prefs) {
         }
     }
 
+    private data class CachedStream(val url: String, val until: Long)
+    private val linkStreams = object : LinkedHashMap<String, CachedStream>(8, .75f, true) {
+        override fun removeEldestEntry(entry: Map.Entry<String, CachedStream>) = size > 16
+    }
+
+    private fun rememberedLink(key: String): String? = synchronized(linkStreams) {
+        val hit = linkStreams[key] ?: return null
+        if (hit.until > System.currentTimeMillis()) hit.url else { linkStreams.remove(key); null }
+    }
+
+    private fun rememberLink(key: String, url: String) {
+        synchronized(linkStreams) { linkStreams[key] = CachedStream(url, System.currentTimeMillis() + 10 * 60_000L) }
+    }
+
     /** A fresh address for right now. Called when playback or a download starts. */
     suspend fun stream(trackId: String): String {
         val key = trackId.substringAfter(':')
@@ -125,8 +139,17 @@ class Catalog(private val library: Library, private val prefs: Prefs) {
             "ia" -> Archive.streamUrl(key)
             "server" -> requireServer().streamUrl(key)
             "yt" -> YouTube.streamUrl(key)
-            "link" -> resolve(key).second
+            "link" -> rememberedLink(key) ?: resolve(key).second
             else -> error("This file is no longer on your device")
+        }
+    }
+
+    /** Drops a cached stream address after it fails, so the next attempt looks it up again. */
+    fun invalidate(trackId: String) {
+        val key = trackId.substringAfter(':')
+        when (trackId.substringBefore(':')) {
+            "yt" -> YouTube.forget(key)
+            "link" -> synchronized(linkStreams) { linkStreams.remove(key) }
         }
     }
 
@@ -144,11 +167,13 @@ class Catalog(private val library: Library, private val prefs: Prefs) {
         val token = prefs.session.value?.token ?: error("Sign in to add music from a link")
         val r = Http.json(Request.Builder().url("${BuildConfig.SITE_URL}/api/resolve").header("Authorization", "Bearer $token").post(body).build())
         val page = r["page"].text ?: link
+        val stream = r["stream"].text ?: error("No playable audio at that link")
+        rememberLink(page, stream)
         return Track(
             id = "link:$page", title = r["title"].text ?: "Untitled", artist = r["artist"].text ?: "Unknown artist",
             art = r["art"].text, durationMs = ((r["duration"].number ?: 0.0) * 1000).toLong(),
             licence = r["licence"].text, canSave = true, page = page,
-        ) to (r["stream"].text ?: error("No playable audio at that link"))
+        ) to stream
     }
 
     /** A YouTube playlist or album link, read on the phone as an album. */

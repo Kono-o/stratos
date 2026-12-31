@@ -131,6 +131,9 @@ class Library(private val context: Context, private val db: StratosDb, private v
     fun audioFile(trackId: String) = File(audioDir, trackId.hashCode().toUInt().toString(16) + "-" + UUID.nameUUIDFromBytes(trackId.toByteArray()))
 
     suspend fun removeDownload(trackId: String) = withContext(Dispatchers.IO) {
+        val saved = audioFile(trackId)
+        File(saved.path + ".part").delete()
+        saved.delete()
         dao.download(trackId)?.path?.let { File(it).delete() }
         dao.dropDownload(trackId)
     }

@@ -2,7 +2,9 @@ package app.stratos
 
 import app.stratos.data.Album
 import app.stratos.data.AppJson
+import app.stratos.data.ContentRange
 import app.stratos.data.Release
+import app.stratos.data.parseContentRange
 import app.stratos.source.Archive
 import app.stratos.source.Lrc
 import app.stratos.source.LyricsSource
@@ -303,6 +305,43 @@ class SourceTest {
             "formats":[{"itag":18,"url":"https://r1.googlevideo.com/videoplayback?itag=18","mimeType":"video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"","bitrate":400000}]}}""")
         assertEquals("https://r1.googlevideo.com/videoplayback?itag=18", YouTube.parseStream(muxed))
         assertNull(YouTube.parseStream(AppJson.parseToJsonElement("""{"playabilityStatus":{"status":"ERROR","reason":"Video unavailable"}}""")))
+    }
+
+    @Test fun `youtube streams skip surround sound the phone cannot decode`() {
+        val root = AppJson.parseToJsonElement("""{"streamingData":{
+            "adaptiveFormats":[
+              {"itag":328,"url":"https://r1.googlevideo.com/ec3","mimeType":"audio/mp4; codecs=\"ec-3\"","bitrate":768000},
+              {"itag":140,"url":"https://r1.googlevideo.com/m4a","mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":130677},
+              {"itag":251,"url":"https://r1.googlevideo.com/opus","mimeType":"audio/webm; codecs=\"opus\"","bitrate":159872}
+            ],
+            "formats":[
+              {"itag":18,"url":"https://r1.googlevideo.com/muxed","mimeType":"video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"","bitrate":400000}
+            ]}}""")
+        assertEquals("https://r1.googlevideo.com/opus", YouTube.parseStream(root))
+        val surroundOnly = AppJson.parseToJsonElement("""{"streamingData":{
+            "adaptiveFormats":[{"itag":328,"url":"https://r1.googlevideo.com/ec3","mimeType":"audio/mp4; codecs=\"ec-3\"","bitrate":768000}],
+            "formats":[{"itag":18,"url":"https://r1.googlevideo.com/muxed","mimeType":"video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"","bitrate":400000}]}}""")
+        assertEquals("https://r1.googlevideo.com/muxed", YouTube.parseStream(surroundOnly))
+        val silent = AppJson.parseToJsonElement("""{"streamingData":{
+            "adaptiveFormats":[{"itag":328,"url":"https://r1.googlevideo.com/ec3","mimeType":"audio/mp4; codecs=\"ac-3\"","bitrate":768000}],
+            "formats":[{"itag":137,"url":"https://r1.googlevideo.com/video","mimeType":"video/mp4; codecs=\"avc1.640028\"","bitrate":701270}]}}""")
+        assertNull(YouTube.parseStream(silent))
+    }
+
+    @Test fun `visitor ids are decoded from the watch page`() {
+        assertEquals("abc=", YouTube.visitorFromPage("""{"visitorData":"abc\u003d"}"""))
+        assertEquals("a&b/c", YouTube.visitorFromPage("""{"VISITOR_DATA":"a\u0026b\/c"}"""))
+        assertNull(YouTube.visitorFromPage("no visitor here"))
+    }
+
+    @Test fun `download ranges are read and checked`() {
+        assertEquals(ContentRange(0, 1000), parseContentRange("bytes 0-99/1000"))
+        assertEquals(ContentRange(100, 1000), parseContentRange("Bytes 100-199/1000"))
+        assertEquals(ContentRange(100, null), parseContentRange("bytes 100-199/*"))
+        assertEquals(ContentRange(0, 1), parseContentRange("bytes 0-0/1"))
+        for (bad in listOf(null, "", "items 0-9/10", "bytes 10-9/100", "bytes 0-100/100", "bytes 0-99", "bytes -1-9/10")) {
+            assertNull(bad, parseContentRange(bad))
+        }
     }
 }
 

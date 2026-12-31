@@ -7,6 +7,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import app.stratos.StratosApp
 import app.stratos.data.Library
 import app.stratos.data.Prefs
 import app.stratos.data.Track
@@ -44,6 +45,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
     private val positionState = MutableStateFlow(saved?.positionMs ?: 0L)
     val position: StateFlow<Long> = positionState
     private var failures = 0
+    private var retryId: String? = null
 
     fun connect() {
         if (controller != null) return
@@ -88,11 +90,33 @@ class PlayerController(private val context: Context, private val scope: Coroutin
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = read(player)
-        override fun onMediaItemTransition(item: MediaItem?, reason: Int) { positionState.value = 0; tape.value = tapes[item?.mediaId] ?: FloatArray(TAPE) }
-        override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying) failures = 0 }
+        override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+            positionState.value = 0; tape.value = tapes[item?.mediaId] ?: FloatArray(TAPE)
+            if (item?.mediaId != retryId) retryId = null
+        }
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying) { failures = 0; retryId = null }
+        }
         override fun onPlayerError(error: PlaybackException) {
             val c = controller ?: return
+            val id = c.currentMediaItem?.mediaId ?: state.value.track?.id
             val title = state.value.track?.title ?: "this track"
+            // Stream addresses expire or get refused. Drop the saved one and give the same track a
+            // second chance with a fresh lookup before treating it as a bad track.
+            if (id != null && !id.startsWith("local:") && retryId != id) {
+                retryId = id
+                try { StratosApp.graph.catalog.invalidate(id) } catch (_: Exception) { /* best effort; the retry still re-prepares */ }
+                scope.launch(Dispatchers.Main) {
+                    delay(500)
+                    val player = controller ?: return@launch
+                    if (player.currentMediaItem?.mediaId != id || !player.playWhenReady || player.isPlaying) return@launch
+                    player.seekToDefaultPosition(player.currentMediaItemIndex)
+                    player.prepare()
+                    player.play()
+                }
+                return
+            }
+            retryId = null
             // Move past one bad track, but stop if several fail in a row: that's usually the connection.
             if (++failures < 3 && c.hasNextMediaItem()) {
                 notify("Couldn't play $title. Skipping to the next track.")

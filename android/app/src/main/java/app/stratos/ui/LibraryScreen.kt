@@ -111,7 +111,11 @@ fun LazyListScope.songs(list: List<Track>, playing: String?, states: Map<String,
         TrackRow(
             track, playing = playing == track.id, saved = state?.state == "done",
             detail = when (state?.state) {
-                "active" -> if (state.progress > 0) "Saving, ${state.progress}%" else "Waiting to save"
+                "active" -> when {
+                    state.progress > 0 -> "Saving, ${state.progress}%"
+                    state.progress < 0 -> "Saving…"
+                    else -> "Waiting to save"
+                }
                 "failed" -> "Couldn't save. ${state.error ?: "Try again."}"
                 else -> null
             },

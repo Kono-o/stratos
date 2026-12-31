@@ -3,6 +3,8 @@ package app.stratos.source
 import app.stratos.data.Album
 import app.stratos.data.AppJson
 import app.stratos.data.Track
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -16,14 +18,16 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
  * YouTube as a source: search, streaming and saving.
  *
  * YouTube only lets the connection that asked for a stream play it, so everything here runs on the phone.
- * The requests are the same ones yt-dlp makes with a TV-style client that needs no JavaScript challenge.
- * Stream addresses are handed out fresh on every play and never stored.
+ * The requests are the same ones yt-dlp makes with the TV, Vision and creator clients, which need no
+ * JavaScript player and hand out direct audio addresses. Stream addresses are fetched fresh when needed
+ * and kept briefly in memory so replays and seeks don't repeat the lookup.
  */
 object YouTube {
     private const val SITE = "https://www.youtube.com"
@@ -31,20 +35,80 @@ object YouTube {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     private const val WEB_VERSION = "2.20260708.00.00"
     private const val AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
-    private const val CLIENT = "VISIONOS"
-    private const val CLIENT_ID = "101"
     private const val CLIENT_VERSION = "1.02"
+    private const val VR_VERSION = "1.65.10"
+    private const val VR_AGENT =
+        "com.google.android.apps.youtube.vr.oculus/$VR_VERSION (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+    private const val PRODUCER_VERSION = "0.147.945"
+    private const val PRODUCER_AGENT = "com.google.ios.youtubeproducer/$PRODUCER_VERSION (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
     // YouTube Music knows albums as collections in their own right; the ordinary site only has playlists.
     private const val MUSIC = "https://music.youtube.com"
     private const val MUSIC_VERSION = "1.20260707.01.00"
     private const val ALBUM_FILTER = "EgWKAQIYAWoMEA4QChADEAQQCRAF"
     private const val RELEASE_KINDS = "album,single,ep,compilation,soundtrack,live"
     private const val MAX_PLAYLIST_PAGES = 5
+    private const val MAX_STREAM_CACHE = 24
+    private const val STREAM_TTL_SECONDS = 15 * 60L
+    private const val FALLBACK_STREAM_TTL_MS = 10 * 60_000L
+    private const val VISITOR_PEEK = 512L * 1024
     private val JSON = "application/json; charset=utf-8".toMediaType()
     private val YEAR = Regex("""^\d{4}$""")
+    private val SURROUND = Regex("""\b(ec-3|ac-3|dts|truehd)\b""", RegexOption.IGNORE_CASE)
+    private val AUDIO_IN_MUXED = Regex("""mp4a|opus|vorbis|aac""", RegexOption.IGNORE_CASE)
+    private val VISITOR = Regex("\"(?:visitorData|VISITOR_DATA)\":\"(.*?)\"")
 
     private val client = Http.media.newBuilder().readTimeout(20, TimeUnit.SECONDS).build()
     @Volatile private var visitor: String? = null
+
+    private data class Browser(
+        val number: String,
+        val version: String,
+        val agent: String,
+        val context: JsonObjectBuilder.() -> Unit,
+    )
+
+    // In the order they are tried: the client yt-dlp uses for streams with direct addresses, then a
+    // headset client that uses the fresh visitor, and a creator client that works even without one.
+    private val BROWSERS = listOf(
+        Browser("101", CLIENT_VERSION, AGENT) {
+            put("clientName", "VISIONOS"); put("clientVersion", CLIENT_VERSION)
+            put("deviceMake", "Apple"); put("deviceModel", "RealityDevice17,1")
+            put("userAgent", AGENT); put("osName", "visionOS"); put("osVersion", "26.5.23O471")
+        },
+        Browser("28", VR_VERSION, VR_AGENT) {
+            put("clientName", "ANDROID_VR"); put("clientVersion", VR_VERSION)
+            put("deviceMake", "Oculus"); put("deviceModel", "Quest 3"); put("androidSdkVersion", 32)
+            put("userAgent", VR_AGENT); put("osName", "Android"); put("osVersion", "12L")
+        },
+        Browser("92", PRODUCER_VERSION, PRODUCER_AGENT) {
+            put("clientName", "IOS_PRODUCER"); put("clientVersion", PRODUCER_VERSION)
+            put("deviceMake", "Apple"); put("deviceModel", "iPhone16,2")
+            put("userAgent", PRODUCER_AGENT); put("osName", "iPhone"); put("osVersion", "18.3.2.22D82")
+        },
+    )
+
+    private data class SavedStream(val url: String, val until: Long)
+    private val streams = object : LinkedHashMap<String, SavedStream>(16, .75f, true) {
+        override fun removeEldestEntry(e: Map.Entry<String, SavedStream>) = size > MAX_STREAM_CACHE
+    }
+
+    private fun savedStream(id: String): String? = synchronized(streams) {
+        val hit = streams[id] ?: return null
+        if (hit.until > System.currentTimeMillis()) hit.url else { streams.remove(id); null }
+    }
+
+    private fun saveStream(id: String, root: JsonElement, url: String) {
+        val expires = root["streamingData"]?.get("expiresInSeconds").text?.toLongOrNull() ?: 0L
+        val ms = when {
+            expires > 60 -> minOf(expires - 30, STREAM_TTL_SECONDS) * 1000
+            expires > 0 -> expires * 1000
+            else -> FALLBACK_STREAM_TTL_MS
+        }
+        if (ms > 0) synchronized(streams) { streams[id] = SavedStream(url, System.currentTimeMillis() + ms) }
+    }
+
+    /** Drops a remembered address after a playback or download failure, so the next try looks it up again. */
+    fun forget(id: String) { synchronized(streams) { streams.remove(id) } }
 
     data class Video(val id: String, val title: String, val channel: String, val seconds: Long)
 
@@ -166,15 +230,16 @@ object YouTube {
         if (!validPlaylistId(id)) error("That isn't a YouTube playlist link")
         val root = post("browse", buildJsonObject { web(); put("browseId", "VL$id") }, WEB_AGENT, "1", WEB_VERSION)
         val videos = videoLockups(root).toMutableList()
+        val seen = videos.mapNotNullTo(mutableSetOf()) { it["contentId"].text }
         var token = continuation(root)
         // The first page normally holds every song. A very long list carries on in a continuation;
-        // recommended playlists travel in the same shape, so only a page that adds songs is kept.
+        // recommended playlists travel in the same shape, so only a page that adds new songs is kept.
         var pages = 0
         while (token != null && pages < MAX_PLAYLIST_PAGES) {
             val next = attempt {
                 post("browse", buildJsonObject { web(); put("continuation", token) }, WEB_AGENT, "1", WEB_VERSION)
             } ?: break
-            val more = videoLockups(next)
+            val more = videoLockups(next).filter { it["contentId"].text?.let { videoId -> seen.add(videoId) } == true }
             if (more.isEmpty()) break
             videos += more
             token = continuation(next)
@@ -262,39 +327,76 @@ object YouTube {
         val title = details?.get("title").text ?: "Untitled"
         val channel = details?.get("author").text ?: "YouTube"
         val length = details?.get("lengthSeconds").text?.toLongOrNull() ?: 0L
-        return track(id, title, channel, length) to stream(root)
+        val url = stream(root)
+        saveStream(id, root, url)
+        return track(id, title, channel, length) to url
     }
 
-    suspend fun streamUrl(id: String): String = stream(player(id))
+    suspend fun streamUrl(id: String): String {
+        if (!validId(id)) error("That isn't a YouTube video link")
+        savedStream(id)?.let { return it }
+        val root = player(id)
+        val url = stream(root)
+        saveStream(id, root, url)
+        return url
+    }
 
+    /**
+     * Finds a playable response, trying the cached visitor, a freshly read one, then independent
+     * clients. YouTube gates one client or visitor without warning; another one usually works.
+     */
     private suspend fun player(id: String): JsonElement {
-        var stale = visitor
-        var root = request(id, stale)
-        if (root["playabilityStatus"]?.get("status").text != "OK") {
-            // A visitor id that has gone stale is the usual reason a video suddenly won't load.
-            stale = freshVisitor(id)
-            root = request(id, stale)
+        var lastRoot: JsonElement? = null
+        var lastError: Exception? = null
+        suspend fun tryBrowser(browser: Browser, token: String?): JsonElement? = try {
+            val root = request(id, browser, token)
+            lastRoot = root
+            if (root["playabilityStatus"]?.get("status").text == "OK" && parseStream(root) != null) {
+                root["responseContext"]?.get("visitorData").text?.takeIf { it.isNotBlank() }?.let { visitor = it }
+                root
+            } else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            lastError = e
+            null
         }
-        if (root["playabilityStatus"]?.get("status").text != "OK") {
-            val why = root["playabilityStatus"]?.get("reason").text.orEmpty()
-            error(
-                when {
-                    why.contains("bot", ignoreCase = true) -> "YouTube asked to check this connection. Try again in a moment."
-                    why.isNotBlank() -> why
-                    else -> "This video can't be played"
-                },
-            )
+
+        var root = tryBrowser(BROWSERS.first(), visitor)
+        if (root == null) {
+            val before = visitor
+            val fresh = freshVisitor(id)
+            if (fresh != null && fresh != before) root = tryBrowser(BROWSERS.first(), fresh)
+            if (root == null) {
+                for (browser in BROWSERS.drop(1)) {
+                    root = tryBrowser(browser, visitor)
+                    if (root == null && visitor != null) root = tryBrowser(browser, null)
+                    if (root != null) break
+                }
+            }
         }
-        return root
+        if (root != null) return root
+        val why = lastRoot?.get("playabilityStatus")?.get("reason").text
+        when {
+            why?.contains("bot", ignoreCase = true) == true ->
+                throw IOException("YouTube asked to check this connection. Try again in a moment.")
+            why?.contains("age", ignoreCase = true) == true ->
+                throw IOException("YouTube needs an age check for this video, so it can't be played here.")
+            lastRoot?.get("videoDetails")?.get("isLiveContent").flag == true ->
+                throw IllegalStateException("Live streams can't be played as a song")
+            lastRoot?.get("streamingData") != null ->
+                throw IllegalStateException("This video has no audio the app can play")
+            !why.isNullOrBlank() -> throw IllegalStateException(why)
+            lastError is HttpError -> throw lastError as HttpError
+            else -> throw IOException("Couldn't reach YouTube. Check your connection and try again.", lastError)
+        }
     }
 
-    private suspend fun request(id: String, visitorData: String?): JsonElement {
+    private suspend fun request(id: String, browser: Browser, visitorData: String?): JsonElement {
         val body = buildJsonObject {
             putJsonObject("context") {
                 putJsonObject("client") {
-                    put("clientName", CLIENT); put("clientVersion", CLIENT_VERSION)
-                    put("deviceMake", "Apple"); put("deviceModel", "RealityDevice17,1")
-                    put("userAgent", AGENT); put("osName", "visionOS"); put("osVersion", "26.5.23O471")
+                    browser.context(this)
                     put("hl", "en"); put("gl", "US")
                     if (visitorData != null) put("visitorData", visitorData)
                 }
@@ -303,20 +405,33 @@ object YouTube {
             put("contentCheckOk", true)
             put("racyCheckOk", true)
         }
-        val headers = mutableMapOf("X-YouTube-Client-Name" to CLIENT_ID, "X-YouTube-Client-Version" to CLIENT_VERSION)
+        val headers = mutableMapOf("X-YouTube-Client-Name" to browser.number, "X-YouTube-Client-Version" to browser.version)
         if (visitorData != null) headers["X-Goog-Visitor-Id"] = visitorData
-        return post("player", body, AGENT, headers)
+        return post("player", body, browser.agent, headers)
     }
 
     /** The watch page carries a visitor id YouTube expects to see again when a stream is requested. */
     private suspend fun freshVisitor(id: String): String? {
         val request = Request.Builder().url(watchUrl(id)).header("User-Agent", AGENT).header("Accept-Language", "en-US,en;q=0.9").build()
-        val html = runCatching { client.newCall(request).await().use { if (it.isSuccessful) it.body.string() else "" } }.getOrDefault("")
-        val found = Regex("\"(?:visitorData|VISITOR_DATA)\":\"(.*?)\"").find(html)?.groupValues?.get(1)
-            ?.replace("\\u003d", "=")?.replace("\\u0026", "&")?.replace("\\/", "/")
-        visitor = found
+        val found = try {
+            client.newCall(request).await().use { response ->
+                if (!response.isSuccessful) return@use null
+                // The id sits in the first part of the page, so avoid keeping the whole megabyte in memory.
+                val prefix = response.peekBody(VISITOR_PEEK).string()
+                visitorFromPage(prefix) ?: visitorFromPage(response.body.string())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        if (found != null) visitor = found
         return found
     }
+
+    fun visitorFromPage(page: String): String? = VISITOR.find(page)?.groupValues?.get(1)
+        ?.replace("\\u003d", "=")?.replace("\\u003D", "=")
+        ?.replace("\\u0026", "&")?.replace("\\/", "/")
 
     private suspend fun post(path: String, body: JsonObject, agent: String, clientName: String, clientVersion: String, visitorData: String? = null): JsonElement {
         val headers = mutableMapOf("X-YouTube-Client-Name" to clientName, "X-YouTube-Client-Version" to clientVersion)
@@ -325,31 +440,52 @@ object YouTube {
     }
 
     private suspend fun post(path: String, body: JsonObject, agent: String, headers: Map<String, String>, host: String = SITE): JsonElement {
-        val builder = Request.Builder().url("$host/youtubei/v1/$path?prettyPrint=false")
-            .header("User-Agent", agent).header("Origin", host).header("Referer", "$host/")
-            .post(body.toString().toRequestBody(JSON))
-        headers.forEach { (key, value) -> builder.header(key, value) }
-        // Uses this source's own client, which keeps lookup and playback on the same address family.
-        client.newCall(builder.build()).await().use { response ->
-            val text = response.body.string()
-            if (!response.isSuccessful) throw HttpError(response.code, text.take(200).ifBlank { "YouTube refused the request (${response.code})" })
-            return AppJson.parseToJsonElement(text.ifBlank { "null" })
+        var failure: Exception? = null
+        for (attempt in 0..1) {
+            try {
+                val builder = Request.Builder().url("$host/youtubei/v1/$path?prettyPrint=false")
+                    .header("User-Agent", agent).header("Origin", host).header("Referer", "$host/")
+                    .post(body.toString().toRequestBody(JSON))
+                headers.forEach { (key, value) -> builder.header(key, value) }
+                // Uses this source's own client, which keeps lookup and playback on the same address family.
+                client.newCall(builder.build()).await().use { response ->
+                    val text = response.body.string()
+                    if (!response.isSuccessful) throw HttpError(response.code, text.take(200).ifBlank { "YouTube refused the request (${response.code})" })
+                    return AppJson.parseToJsonElement(text.ifBlank { "null" })
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val transient = e is IOException && (e !is HttpError || e.code == 408 || e.code == 429 || e.code >= 500)
+                if (!transient || attempt == 1) throw e
+                failure = e
+                delay(if (e is HttpError && e.code == 429) 1_000L else 300L)
+            }
         }
+        throw failure ?: IOException("YouTube didn't answer")
     }
 
     /**
      * The best audio-only stream the response offers. Formats without an address are skipped: those
-     * need a player script the app doesn't run.
+     * need a player script the app doesn't run. Surround codecs are skipped too because most phones
+     * can't decode them. If only video with sound is offered, the smallest one is taken.
      */
     fun parseStream(root: JsonElement): String? {
         val data = root["streamingData"] ?: return null
-        fun playable(format: JsonElement) = format["url"].text?.startsWith("https://") == true
-        val audio = data["adaptiveFormats"].items
-            .filter { playable(it) && it["mimeType"].text?.startsWith("audio/") == true }
-            .maxByOrNull { it["bitrate"].number ?: 0.0 }
+        fun direct(format: JsonElement) = format["url"].text?.startsWith("https://") == true
+        fun audioOnly(format: JsonElement): Boolean {
+            val mime = format["mimeType"].text ?: return false
+            return mime.startsWith("audio/") && !SURROUND.containsMatchIn(mime) && direct(format)
+        }
+        val audio = data["adaptiveFormats"].items.filter(::audioOnly).maxByOrNull { it["bitrate"].number ?: 0.0 }
         if (audio != null) return audio["url"].text
-        // Progressive formats carry sound and picture together.
-        return data["formats"].items.filter(::playable).maxByOrNull { it["bitrate"].number ?: 0.0 }?.get("url").text
+        // Progressive formats carry sound and picture together, so only the sound is used.
+        fun carriesAudio(format: JsonElement): Boolean {
+            if (!direct(format)) return false
+            val mime = format["mimeType"].text.orEmpty()
+            return format["audioQuality"].text != null || format["audioChannels"].number != null || AUDIO_IN_MUXED.containsMatchIn(mime)
+        }
+        return data["formats"].items.filter(::carriesAudio).minByOrNull { it["bitrate"].number ?: Double.MAX_VALUE }?.get("url").text
     }
 
     private fun stream(root: JsonElement): String =
