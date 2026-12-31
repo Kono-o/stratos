@@ -164,6 +164,13 @@ class PlayerController(private val context: Context, private val scope: Coroutin
         }
     }
 
+    /** Replaces the queued copy of a track after its details were enriched, so the player shows them too. */
+    fun updateTrack(track: Track) {
+        if (queue.value.none { it.id == track.id }) return
+        queue.update { list -> list.map { if (it.id == track.id) track else it } }
+        state.update { if (it.track?.id == track.id) it.copy(track = track) else it }
+    }
+
     fun move(from: Int, to: Int) {
         if (from == to || to !in queue.value.indices) return
         queue.update { it.toMutableList().apply { add(to, removeAt(from)) } }

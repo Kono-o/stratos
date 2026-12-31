@@ -10,6 +10,8 @@ import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.Upsert
 import androidx.room.Insert
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 /** Everything we know about a track, kept as JSON because sources differ in what they provide. */
@@ -66,7 +68,13 @@ data class DownloadRow(
 )
 
 @Entity(tableName = "lyrics")
-data class LyricsRow(@PrimaryKey val trackId: String, val synced: String?, val plain: String?, val offsetMs: Long = 0)
+data class LyricsRow(
+    @PrimaryKey val trackId: String, val synced: String?, val plain: String?, val offsetMs: Long = 0,
+    /** True when LRCLIB knows the recording has no words. Null means unknown. */
+    val instrumental: Boolean? = null,
+    /** True when word-by-word timings exist on LRCLIB. */
+    val hasWordSync: Boolean? = null,
+)
 
 data class PlaylistSummary(val id: String, val name: String, val isPublic: Boolean, val count: Int, val updatedAt: Long)
 data class PlaylistCover(val playlistId: String, val json: String)
@@ -76,6 +84,9 @@ data class SlotTotal(val slot: Long, val ms: Long)
 interface StratosDao {
     @Upsert suspend fun putTracks(rows: List<TrackRow>)
     @Query("SELECT json FROM tracks WHERE id = :id") suspend fun track(id: String): String?
+    @Query("SELECT * FROM tracks WHERE id IN (:ids)") suspend fun trackRows(ids: List<String>): List<TrackRow>
+    @Query("UPDATE tracks SET json = :json, search = :search WHERE id = :id") suspend fun updateTrackRow(id: String, json: String, search: String)
+    @Query("UPDATE saved SET json = :json WHERE kind = 'track' AND itemId = :id") suspend fun updateSavedTrack(id: String, json: String)
 
     /** Library search covers what the user kept, not everything that ever scrolled past. */
     @Query(
@@ -158,8 +169,20 @@ interface StratosDao {
         TrackRow::class, SavedRow::class, PlaylistRow::class, PlaylistItemRow::class,
         PlayRow::class, DownloadRow::class, LyricsRow::class,
     ],
-    version = 1,
+    version = 2,
 )
 abstract class StratosDb : RoomDatabase() {
     abstract fun dao(): StratosDao
+
+    companion object {
+        /** Adds what LRCLIB tells us about lyrics beyond the text itself. */
+        val MIGRATIONS: Array<Migration> = arrayOf(
+            object : Migration(1, 2) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE lyrics ADD COLUMN instrumental INTEGER")
+                    db.execSQL("ALTER TABLE lyrics ADD COLUMN hasWordSync INTEGER")
+                }
+            },
+        )
+    }
 }

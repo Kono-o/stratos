@@ -223,16 +223,20 @@ object YouTube {
         }
         val title = runs(header["title"]).ifBlank { "Untitled album" }
         val artist = runs(header["straplineTextOne"]).ifBlank { "YouTube" }
-        val year = runs(header["subtitle"]).split("•").map { it.trim() }.firstOrNull { YEAR.matches(it) }
+        val subtitle = runs(header["subtitle"]).split("•").map { it.trim() }.filter { it.isNotEmpty() }
+        val year = subtitle.firstOrNull { YEAR.matches(it) }
+        val kind = subtitle.firstOrNull { it.lowercase() in RELEASE_TYPES }?.lowercase()?.replaceFirstChar { it.uppercase() }
         val art = thumb(header["thumbnail"]?.get("musicThumbnailRenderer")?.get("thumbnail")?.get("thumbnails"))
         val album = Album("yt:$id", title, artist, art = art, year = year)
-        val tracks = parseAlbumTracks(root, album)
+        val tracks = parseAlbumTracks(root, album, kind)
         if (tracks.isEmpty()) error("This album has no playable songs")
         return album to tracks
     }
 
     /** The song rows of an album page. Each row is a title, artist, play count, length and video id. */
-    fun parseAlbumTracks(root: JsonElement, album: Album): List<Track> =
+    private val RELEASE_TYPES = setOf("album", "single", "ep", "compilation", "live", "soundtrack")
+
+    fun parseAlbumTracks(root: JsonElement, album: Album, releaseType: String? = null): List<Track> =
         all(root, "musicResponsiveListItemRenderer").mapNotNull { row ->
             val columns = row["flexColumns"].items.map { runs(it["musicResponsiveListItemFlexColumnRenderer"]?.get("text")) }
             val title = columns.getOrNull(0).orEmpty()
@@ -243,6 +247,9 @@ object YouTube {
             Track(
                 id = "yt:$videoId", title = title, artist = artist, album = album.title, albumId = album.id, art = album.art,
                 durationMs = (seconds(length) ?: 0L) * 1000, canSave = true, page = watchUrl(videoId),
+                albumArtist = album.artist.takeIf { it.isNotBlank() && it != "YouTube" },
+                releaseDate = album.year, releaseType = releaseType,
+                metadataSource = "YouTube" + (if (album.year != null) " Music" else ""),
             )
         }.distinctBy { it.id }
 

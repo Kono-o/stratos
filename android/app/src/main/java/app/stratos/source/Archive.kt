@@ -57,6 +57,10 @@ object Archive {
         val meta = root["metadata"]
         val licence = meta["licenseurl"].text
         val album = Album("ia:$id", meta["title"].text ?: id, name(meta["creator"]), art = art(id), year = meta["year"].text ?: meta["date"].text?.take(4), licence = licence)
+        val subjects = (listOfNotNull(meta["subject"].text) + meta["subject"].items.mapNotNull { it.text })
+            .flatMap { it.split(';', ',') }.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(10)
+        val date = (meta["date"].text ?: meta["year"].text)?.trim()?.take(24)
+        val publisher = meta["label"].text ?: meta["publisher"].text
         val rank = listOf("VBR MP3", "320Kbps MP3", "256Kbps MP3", "192Kbps MP3", "128Kbps MP3", "MP3", "Ogg Vorbis")
         val tracks = root["files"].items
             .filter { it["format"].text in rank && it["private"].text != "true" }
@@ -73,6 +77,11 @@ object Archive {
                     album = album.title, albumId = album.id, art = album.art,
                     durationMs = length(f["length"].text), licence = licence,
                     canSave = isOpenLicence(licence), page = "$SITE/details/$id",
+                    albumArtist = album.artist, releaseDate = f["date"].text ?: date,
+                    genres = listOfNotNull(f["genre"].text ?: meta["genre"].text),
+                    tags = subjects, label = publisher,
+                    trackNumber = f["track"].text?.substringBefore('/')?.trim()?.toIntOrNull()?.takeIf { it > 0 },
+                    metadataSource = "Internet Archive",
                 )
             }
         return album to tracks

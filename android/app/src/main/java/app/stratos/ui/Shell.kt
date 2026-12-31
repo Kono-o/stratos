@@ -57,6 +57,8 @@ val <T> Load<T>.value: T? get() = (this as? Load.Ready<T>)?.value
 sealed interface Sheet {
     /** [playlist] and [index] are set when the track was opened from a playlist the user can edit. */
     data class TrackMenu(val track: Track, val playlist: String? = null, val index: Int = -1) : Sheet
+    /** Extra details for one song: genres, release date, credits, identifiers and lyrics. */
+    data class Info(val track: Track) : Sheet
     data class AddTo(val tracks: List<Track>) : Sheet
     data class NewPlaylist(val tracks: List<Track> = emptyList()) : Sheet
     data class EditPlaylist(val id: String) : Sheet

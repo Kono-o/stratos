@@ -693,6 +693,7 @@ private fun Lyrics() {
         load is Load.Busy -> Text("Finding lyrics", Modifier.padding(Gutter), Ink.GlowSoft, style = Type.Lyric)
         load is Load.Failed -> Notice("Couldn't load lyrics", load.message, action = "Try again") { shell.reload(key) }
         lyrics == null -> Notice("No lyrics for this one", "LRCLIB is community-run, so newer and smaller releases are often missing.")
+        lyrics.instrumental && !lyrics.synced && lyrics.plain == null -> Notice("This one is instrumental", "LRCLIB lists no words for this recording.")
         lyrics.synced -> {
             val current = Lrc.lineAt(lyrics.lines, shell.player.position.watch(0L) + 250)
             val list = rememberLazyListState()

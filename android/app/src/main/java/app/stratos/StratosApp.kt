@@ -12,6 +12,7 @@ import app.stratos.play.PlayerController
 import app.stratos.source.Catalog
 import app.stratos.source.Http
 import app.stratos.source.LyricsSource
+import app.stratos.source.MetadataSource
 import app.stratos.source.Mirrors
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
@@ -31,11 +32,12 @@ class Graph(app: Application) {
     fun say(message: String) { messages.tryEmit(message) }
 
     val prefs = Prefs(app)
-    private val db = Room.databaseBuilder(app, StratosDb::class.java, "stratos.db").build()
+    private val db = Room.databaseBuilder(app, StratosDb::class.java, "stratos.db").addMigrations(*StratosDb.MIGRATIONS).build()
     val library: Library = Library(app, db, scope) { cloud.requestSync() }
     val cloud: Cloud = Cloud(prefs, { library }, db, scope)
     val catalog = Catalog(library, prefs)
     val lyrics = LyricsSource(library.dao)
+    val metadata = MetadataSource()
     val downloads = Downloads(app, library, prefs)
     val updates = Updates(app, scope)
     val player = PlayerController(app, scope, library, prefs, ::say)

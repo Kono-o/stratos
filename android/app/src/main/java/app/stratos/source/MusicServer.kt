@@ -50,11 +50,36 @@ class MusicServer(private val server: Server) {
     fun streamUrl(id: String) = address("stream", "id" to id).toString()
     fun coverUrl(id: String) = address("getCoverArt", "id" to id, "size" to "600").toString()
 
-    private fun track(s: JsonElement) = Track(
-        id = "server:${s["id"].text}", title = s["title"].text ?: "Untitled", artist = s["artist"].text ?: "Unknown artist",
-        artistId = s["artistId"].text?.let { "server:$it" }, album = s["album"].text, albumId = s["albumId"].text?.let { "server:$it" },
-        art = cover(s), durationMs = ((s["duration"].number ?: 0.0) * 1000).toLong(), genre = s["genre"].text, canSave = true,
-    ).takeIf { s["id"].text != null }
+    private fun track(s: JsonElement): Track? {
+        val genre = s["genre"].text
+        return Track(
+            id = "server:${s["id"].text}", title = s["title"].text ?: "Untitled", artist = s["artist"].text ?: "Unknown artist",
+            artistId = s["artistId"].text?.let { "server:$it" }, album = s["album"].text, albumId = s["albumId"].text?.let { "server:$it" },
+            art = cover(s), durationMs = ((s["duration"].number ?: 0.0) * 1000).toLong(), genre = genre, canSave = true,
+            page = s["path"].text,
+            albumArtist = s["displayAlbumArtist"].text ?: s["albumArtist"].text,
+            releaseDate = s["year"].text?.takeIf { it.matches(Regex("""\d{4}(-\d{2}(-\d{2})?)?""")) },
+            genres = listOfNotNull(genre),
+            tags = s["moods"].items.mapNotNull { it.text }.take(6),
+            bpm = s["bpm"].number?.toInt()?.takeIf { it > 0 },
+            musicalKey = s["musicalKey"].text,
+            explicit = when (s["explicitStatus"].text) {
+                "explicit" -> true
+                "clean" -> false
+                else -> null
+            },
+            isrc = s["isrc"].text,
+            label = s["recordLabel"].text,
+            credits = s["contributors"].items.mapNotNull { c ->
+                val name = c["artist"]?.get("name").text ?: return@mapNotNull null
+                val role = c["role"].text ?: return@mapNotNull null
+                "${role.replaceFirstChar { it.uppercase() }}: $name"
+            }.distinct().take(12),
+            trackNumber = s["track"].number?.toInt()?.takeIf { it > 0 },
+            discNumber = s["discNumber"].number?.toInt()?.takeIf { it > 0 },
+            metadataSource = "Your server",
+        ).takeIf { s["id"].text != null }
+    }
 
     private fun album(a: JsonElement?) = a["id"].text?.let {
         Album("server:$it", a["name"].text ?: "Untitled", a["artist"].text ?: "Unknown artist", a["artistId"].text?.let { id -> "server:$id" }, cover(a), a["year"].text)

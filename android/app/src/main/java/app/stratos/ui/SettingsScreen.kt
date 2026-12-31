@@ -217,6 +217,7 @@ fun SoundScreen(padding: PaddingValues) {
                 SettingRow("Skip silence", "Jumps over quiet gaps in and between songs", s.skipSilence) { prefs.update { it.copy(skipSilence = !it.skipSilence) } }
                 SettingRow("Sleep timer", if (sleep == null) "Off" else "${span(sleep - System.currentTimeMillis() + 59_000)} left") { shell.sheet = Sheet.Sleep }
                 SettingRow("Look up lyrics", "Sends the title and artist to LRCLIB", s.lyrics) { prefs.update { it.copy(lyrics = !it.lyrics) } }
+                SettingRow("Fetch song details", "Genres, release dates, credits and artwork from MusicBrainz and iTunes", s.metadata) { prefs.update { it.copy(metadata = !it.metadata) } }
             }
         }
     }

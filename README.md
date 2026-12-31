@@ -15,7 +15,7 @@ Stratos is an open source music player for Android. It streams from open music c
 - Save songs offline where the source or licence allows it
 - Import your own audio files, or stream from your own Navidrome, Funkwhale or other Subsonic server
 - Background playback, lock screen controls, queue, sleep timer, skip silence and a ten-band equaliser
-- Synced lyrics from [LRCLIB](https://lrclib.net)
+- Synced lyrics from [LRCLIB](https://lrclib.net), and song details from MusicBrainz, the iTunes Search API and each source: genres and tags, release date and era, credits, label, ISRC, BPM, key, artwork and more
 - Playlists, likes, favourite artists and listening history
 - Optional accounts: sync your library, share playlists and follow friends
 - True black dark mode, a light mode and six colours
@@ -76,7 +76,7 @@ To host your own:
 
 ## Privacy
 
-The app has no ads, analytics or tracking. Listening history stays on your phone. If you make an account, the server stores your name, handle, email, playlists, likes, saved albums and artists, and who you follow. It also keeps the IP address and device type of each sign-in, to limit abuse. Looking up lyrics sends the song's title and artist to LRCLIB, and you can turn that off. When it opens, the app asks GitHub whether there's a new release. The music sources you use see your requests, as any website would; YouTube searches, album pages and streams are fetched by your phone straight from YouTube, not through our server, and YouTube can be switched off in Settings.
+The app has no ads, analytics or tracking. Listening history stays on your phone. If you make an account, the server stores your name, handle, email, playlists, likes, saved albums and artists, and who you follow. It also keeps the IP address and device type of each sign-in, to limit abuse. Looking up lyrics sends the song's title and artist to LRCLIB, and looking up song details sends the title and artist to MusicBrainz and the iTunes Search API; both can be turned off. When it opens, the app asks GitHub whether there's a new release. The music sources you use see your requests, as any website would; YouTube searches, album pages and streams are fetched by your phone straight from YouTube, not through our server, and YouTube can be switched off in Settings.
 
 ## Licence
 

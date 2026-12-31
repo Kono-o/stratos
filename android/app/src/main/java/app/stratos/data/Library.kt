@@ -2,6 +2,7 @@ package app.stratos.data
 
 import android.content.Context
 import android.media.MediaMetadataRetriever
+import android.os.Build
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.room.withTransaction
@@ -70,11 +71,30 @@ class Library(private val context: Context, private val db: StratosDb, private v
         }
     }
 
-    suspend fun remember(tracks: List<Track>) = dao.putTracks(
-        tracks.map { TrackRow(it.id, AppJson.encodeToString(it), "${it.title} ${it.artist} ${it.album.orEmpty()}".lowercase()) },
-    )
+    private fun searchText(t: Track) = listOfNotNull(
+        t.title, t.artist, t.album, t.albumArtist, t.genre, t.releaseType, t.releaseDate,
+        t.genres.takeIf { it.isNotEmpty() }?.joinToString(" "), t.tags.takeIf { it.isNotEmpty() }?.joinToString(" "),
+    ).filter { it.isNotBlank() }.joinToString(" ").lowercase()
+
+    suspend fun remember(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        // Fresh listings come from search results that don't carry looked-up details. Keep the richer copy.
+        val known = tracks.map { it.id }.chunked(400).flatMap { ids -> dao.trackRows(ids) }
+            .mapNotNull { decodeTrack(it.json) }.associateBy { it.id }
+        val merged = tracks.map { fresh ->
+            val old = known[fresh.id]
+            if (old != null && old.enrichedAt > fresh.enrichedAt) old else fresh
+        }
+        dao.putTracks(merged.map { TrackRow(it.id, AppJson.encodeToString(it), searchText(it)) })
+    }
 
     suspend fun track(id: String): Track? = dao.track(id)?.let(::decodeTrack)
+
+    /** Stores enriched details, keeping the liked copy in step so the library shows them too. */
+    suspend fun updateTrack(track: Track) {
+        remember(listOf(track))
+        dao.updateSavedTrack(track.id, AppJson.encodeToString(track))
+    }
 
     suspend fun search(query: String): List<Track> {
         val safe = query.lowercase().replace("%", "").replace("_", " ").trim()
@@ -82,8 +102,11 @@ class Library(private val context: Context, private val db: StratosDb, private v
     }
 
     suspend fun setLiked(track: Track, on: Boolean) {
-        remember(listOf(track))
-        setSaved(KIND_TRACK, track.id, AppJson.encodeToString(track), on)
+        // A listing may predate a lookup, so the stored copy can be the fuller one.
+        val known = if (on) dao.track(track.id)?.let(::decodeTrack) else null
+        val latest = if (known != null && known.enrichedAt > track.enrichedAt) known else track
+        remember(listOf(latest))
+        setSaved(KIND_TRACK, latest.id, AppJson.encodeToString(latest), on)
     }
     suspend fun setSaved(album: Album, on: Boolean) = setSaved(KIND_ALBUM, album.id, AppJson.encodeToString(album), on)
     suspend fun setSaved(artist: Artist, on: Boolean) = setSaved(KIND_ARTIST, artist.id, AppJson.encodeToString(artist), on)
@@ -152,13 +175,24 @@ class Library(private val context: Context, private val db: StratosDb, private v
                 tags.setDataSource(file.path)
                 fun tag(key: Int) = tags.extractMetadata(key)?.trim()?.ifEmpty { null }
                 val art = tags.embeddedPicture?.let { bytes -> File(file.path + ".img").apply { writeBytes(bytes) }.path }
+                val genre = if (Build.VERSION.SDK_INT >= 30) tag(MediaMetadataRetriever.METADATA_KEY_GENRE) else null
+                val albumArtist = if (Build.VERSION.SDK_INT >= 30) tag(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST) else null
+                val composer = tag(MediaMetadataRetriever.METADATA_KEY_COMPOSER)
+                val writer = tag(MediaMetadataRetriever.METADATA_KEY_WRITER)?.takeIf { it != composer }
+                val date = tag(MediaMetadataRetriever.METADATA_KEY_DATE)?.takeIf { it.take(4).all(Char::isDigit) }
+                val year = tag(MediaMetadataRetriever.METADATA_KEY_YEAR)?.takeIf { it.take(4).all(Char::isDigit) }
                 Track(
                     id = id,
                     title = tag(MediaMetadataRetriever.METADATA_KEY_TITLE) ?: name.substringBeforeLast('.'),
                     artist = tag(MediaMetadataRetriever.METADATA_KEY_ARTIST) ?: "Unknown artist",
                     album = tag(MediaMetadataRetriever.METADATA_KEY_ALBUM),
+                    albumArtist = albumArtist,
                     durationMs = tag(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0,
                     art = art?.let { "file://$it" },
+                    genre = genre,
+                    genres = listOfNotNull(genre),
+                    releaseDate = date ?: year,
+                    credits = listOfNotNull(composer?.let { "Composer: $it" }, writer?.let { "Writer: $it" }),
                     canSave = true,
                 )
             } finally {

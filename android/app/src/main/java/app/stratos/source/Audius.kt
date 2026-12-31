@@ -40,6 +40,18 @@ object Audius {
         val id = t["id"].text ?: return null
         if (t["is_delete"].flag || t["is_unlisted"].flag || t["is_stream_gated"].flag || t["is_available"].text == "false") return null
         val licence = t["license"].text
+        val genre = t["genre"].text
+        val tags = t["tags"].text?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct()?.take(10).orEmpty()
+        val explicit = when (t["parental_warning_type"].text?.lowercase()) {
+            "explicit" -> true
+            "clean", "not_explicit" -> false
+            else -> null
+        }
+        val contributors = t["resource_contributors"].items.mapNotNull { c ->
+            val name = c.text ?: c["name"].text ?: return@mapNotNull null
+            c["role"].text?.let { role -> "${role.replaceFirstChar { ch -> ch.uppercase() }}: $name" } ?: name
+        }.distinct().take(12)
+        val released = (t["release_date"].text ?: t["created_at"].text)?.substringBefore('T')?.takeIf { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) }
         return Track(
             id = "audius:$id",
             title = t["title"].text ?: return null,
@@ -48,10 +60,21 @@ object Audius {
             album = t["album_backlink"]["playlist_name"].text,
             art = art(t["artwork"]),
             durationMs = ((t["duration"].number ?: 0.0) * 1000).toLong(),
-            genre = t["genre"].text,
+            genre = genre,
             licence = licence,
             canSave = isOpenLicence(licence) || (t["is_downloadable"].flag && !t["is_download_gated"].flag),
             page = t["permalink"].text?.let { "https://audius.co$it" },
+            genres = listOfNotNull(genre),
+            tags = tags,
+            mood = t["mood"].text,
+            releaseDate = released,
+            isrc = t["isrc"].text,
+            bpm = t["bpm"].number?.toInt()?.takeIf { it > 0 },
+            musicalKey = t["musical_key"].text,
+            explicit = explicit,
+            copyright = t["copyright_line"].text ?: t["producer_copyright_line"].text,
+            credits = contributors,
+            metadataSource = "Audius",
         )
     }
 

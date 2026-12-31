@@ -5,13 +5,21 @@ import app.stratos.data.AppJson
 import app.stratos.data.ContentRange
 import app.stratos.data.Release
 import app.stratos.data.parseContentRange
+import app.stratos.data.Track
 import app.stratos.source.Archive
 import app.stratos.source.Lrc
 import app.stratos.source.LyricsSource
+import app.stratos.source.Match
+import app.stratos.source.MetaCandidate
 import app.stratos.source.YouTube
+import app.stratos.source.mergeMetadata
+import app.stratos.source.parseITunes
+import app.stratos.source.parseMusicBrainzRecording
+import app.stratos.source.parseMusicBrainzSearchRow
 import app.stratos.source.isOpenLicence
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -392,6 +400,167 @@ class SourceTest {
         for (bad in listOf(null, "", "items 0-9/10", "bytes 10-9/100", "bytes 0-100/100", "bytes 0-99", "bytes -1-9/10")) {
             assertNull(bad, parseContentRange(bad))
         }
+    }
+
+    // ---- Song details ----
+
+    private val itunesJson = AppJson.parseToJsonElement("""{"resultCount":1,"results":[
+        {"wrapperType":"track","kind":"song","trackName":"Instant Crush","artistName":"Daft Punk & Julian Casablancas","collectionName":"Random Access Memories","collectionArtistName":"Daft Punk","trackTimeMillis":337560,"releaseDate":"2013-05-17T07:00:00Z","primaryGenreName":"Electronic","trackExplicitness":"notExplicit","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/x/100x100bb.jpg","trackNumber":8,"discNumber":1},
+        {"wrapperType":"collection","collectionName":"Not a song"}]}""")
+
+    private val brainzJson = AppJson.parseToJsonElement("""{
+        "id":"924d395e-d5a8-4391-b907-684c78c34f99","title":"Instant Crush","length":337560,
+        "artist-credit":[{"name":"Daft Punk","joinphrase":" & "},{"name":"Julian Casablancas"}],
+        "isrcs":["USSM11302063"],
+        "genres":[{"name":"Electronic","count":3}],
+        "tags":[{"name":"electronic","count":5},{"name":"french touch","count":4},{"name":"unused","count":0}],
+        "relations":[
+            {"type":"producer","artist":{"name":"Thomas Bangalter"}},
+            {"type":"performance","work":{"id":"w1","relations":[{"type":"composer","artist":{"name":"Guy-Manuel de Homem-Christo"}}]}}
+        ],
+        "releases":[
+            {"id":"reissue","title":"Random Access Memories (Deluxe)","status":"Official","date":"2023-05-12","artist-credit":[{"name":"Daft Punk"}],"release-group":{"primary-type":"Album","first-release-date":"2023-05-12"}},
+            {"id":"orig","title":"Random Access Memories","status":"Official","date":"2013-05-17","artist-credit":[{"name":"Daft Punk"}],"release-group":{"primary-type":"Album","first-release-date":"2013-05-17"},"label-info":[{"label":{"name":"Columbia"}}],"media":[{"position":1,"track-count":13,"track":[{"number":"8","title":"Instant Crush"}]}]},
+            {"id":"bootleg","title":"Random Access Memories","status":"Bootleg","date":"2013-05-20","release-group":{"primary-type":"Album","first-release-date":"2013-05-20"}}
+        ]}""")
+
+    @Test fun `itunes results become clean candidates with large artwork`() {
+        val list = parseITunes(itunesJson)
+        assertEquals(1, list.size)
+        val c = list[0]
+        assertEquals("Instant Crush", c.title)
+        assertEquals("Daft Punk & Julian Casablancas", c.artist)
+        assertEquals("Random Access Memories", c.album)
+        assertEquals("Daft Punk", c.albumArtist)
+        assertEquals("2013-05-17", c.releaseDate)
+        assertEquals(337_560L, c.durationMs)
+        assertEquals(listOf("Electronic"), c.genres)
+        assertEquals(false, c.explicit)
+        assertEquals("https://is1-ssl.mzstatic.com/image/thumb/x/600x600bb.jpg", c.art)
+        assertEquals(8, c.trackNumber)
+    }
+
+    @Test fun `musicbrainz search rows carry the release to look up`() {
+        val c = parseMusicBrainzSearchRow(AppJson.parseToJsonElement("""{"id":"mbid1","title":"Instant Crush","length":337560,
+            "artist-credit":[{"name":"Daft Punk","joinphrase":" & "},{"name":"Julian Casablancas"}],
+            "releases":[{"id":"rel1","title":"Random Access Memories","status":"Official","date":"2013-05-17"}]}"""))!!
+        assertEquals("Instant Crush", c.title)
+        assertEquals("Daft Punk & Julian Casablancas", c.artist)
+        assertEquals("Random Access Memories", c.album)
+        assertEquals("2013-05-17", c.releaseDate)
+        assertEquals("rel1", c.releaseMbid)
+        assertEquals(337_560L, c.durationMs)
+    }
+
+    @Test fun `musicbrainz lookup gives genres tags isrc credits label and the original release`() {
+        val c = parseMusicBrainzRecording(brainzJson, "Random Access Memories")!!
+        assertEquals("Daft Punk & Julian Casablancas", c.artist)
+        assertEquals("Random Access Memories", c.album)
+        assertEquals("Daft Punk", c.albumArtist)
+        assertEquals("orig", c.releaseMbid)
+        assertEquals("2013-05-17", c.releaseDate)
+        assertEquals("Album", c.releaseType)
+        assertEquals("USSM11302063", c.isrc)
+        assertEquals("Columbia", c.label)
+        assertEquals(8, c.trackNumber)
+        assertEquals(1, c.discNumber)
+        assertEquals(listOf("Electronic"), c.genres)
+        assertEquals(listOf("electronic", "french touch"), c.tags)
+        assertTrue(c.credits.contains("Producer: Thomas Bangalter"))
+        assertTrue(c.credits.contains("Composer: Guy-Manuel de Homem-Christo"))
+        assertEquals("924d395e-d5a8-4391-b907-684c78c34f99", c.mbid)
+    }
+
+    @Test fun `a youtube track is enriched from both databases without losing its own details`() {
+        val track = Track(
+            id = "yt:abc", title = "Instant Crush", artist = "Daft Punk", album = "Random Access Memories", albumId = "yt:MPREb_x",
+            art = "https://i.ytimg.com/vi/abc/mqdefault.jpg", durationMs = 337_000, canSave = true, page = "https://www.youtube.com/watch?v=abc",
+        )
+        val brainz = parseMusicBrainzRecording(brainzJson, track.album)
+        val itunes = parseITunes(itunesJson).first()
+        val merged = mergeMetadata(track, brainz, itunes)
+        assertEquals("Daft Punk & Julian Casablancas", merged.artist)
+        assertEquals("Daft Punk", merged.albumArtist)
+        assertEquals("Random Access Memories", merged.album)
+        assertEquals("yt:MPREb_x", merged.albumId)
+        assertEquals("https://is1-ssl.mzstatic.com/image/thumb/x/600x600bb.jpg", merged.art)
+        assertEquals(listOf("Electronic"), merged.genres)
+        assertEquals("Electronic", merged.genre)
+        assertEquals(listOf("french touch"), merged.tags)
+        assertEquals("2013-05-17", merged.releaseDate)
+        assertEquals(2013, merged.releaseYear)
+        assertEquals("The 2010s", merged.era)
+        assertEquals("Album", merged.releaseType)
+        assertEquals("USSM11302063", merged.isrc)
+        assertEquals("Columbia", merged.label)
+        assertEquals(false, merged.explicit)
+        assertEquals(8, merged.trackNumber)
+        assertEquals("924d395e-d5a8-4391-b907-684c78c34f99", merged.mbid)
+        assertEquals("orig", merged.releaseMbid)
+        assertEquals("MusicBrainz, iTunes", merged.metadataSource)
+        assertEquals(337_000L, merged.durationMs)
+        assertTrue(merged.enrichedAt > 0)
+        assertTrue(merged.credits.any { it.startsWith("Producer: ") })
+        // Art that was already good is never replaced by a YouTube thumbnail or another lookup.
+        val kept = mergeMetadata(track.copy(art = "https://example.com/cover.jpg"), brainz, itunes)
+        assertEquals("https://example.com/cover.jpg", kept.art)
+    }
+
+    @Test fun `a song finds its decade`() {
+        assertEquals("The '90s", Track("x:1", "a", "b", releaseDate = "1997-05-21").era)
+        assertEquals("The 2010s", Track("x:1", "a", "b", releaseDate = "2013").era)
+        assertEquals("The '60s", Track("x:1", "a", "b", releaseDate = "1965-01-01").era)
+        assertNull(Track("x:1", "a", "b", releaseDate = "unknown").releaseYear)
+    }
+
+    @Test fun `matching prefers the right recording and rejects other versions`() {
+        val studio = MetaCandidate("Instant Crush", "Daft Punk & Julian Casablancas", durationMs = 337_560, source = "test")
+        val upload = "Daft Punk - Instant Crush (Official Video)"
+        assertTrue(Match.score(upload, "Daft Punk", 337_000, studio) >= Match.MIN)
+        assertTrue(Match.score("Instant Crush", "Daft Punk", 337_560, studio) >= 90)
+        // Channel names like DaftPunkVEVO still identify the artist.
+        assertTrue(Match.score("Instant Crush", "DaftPunkVEVO", 337_560, studio) >= Match.MIN)
+        // A live take should not stand in for the studio recording.
+        val live = Match.score("Instant Crush (Live)", "Daft Punk", 337_560, studio)
+        assertTrue("live scored $live", live < Match.MIN)
+        // A different song is rejected even with the same artist and length.
+        val wrong = Match.score("One More Time", "Daft Punk", 337_560, studio)
+        assertTrue("wrong scored $wrong", wrong < Match.MIN)
+        assertEquals(setOf("remix"), Match.versions("Song (Someone Remix)"))
+        assertEquals("song", Match.core("Song (Someone Remix)"))
+        assertEquals("song", Match.core("Song (Official Video) [HD]"))
+    }
+
+    @Test fun `lyrics pick the synced entry for the right version`() {
+        val hits = LyricsSource.parseHits(AppJson.parseToJsonElement("""[
+            {"id":1,"trackName":"My Song","artistName":"The Band","albumName":"LP","duration":200.0,"instrumental":false,"syncedLyrics":"[00:01.00]One","plainLyrics":"One","hasWordSync":false},
+            {"id":2,"trackName":"My Song","artistName":"The Band","duration":200.5,"instrumental":false,"syncedLyrics":null,"plainLyrics":"One","hasWordSync":false},
+            {"id":3,"trackName":"My Song","artistName":"The Band","duration":200.0,"instrumental":true,"syncedLyrics":null,"plainLyrics":null,"hasWordSync":false}
+        ]"""))
+        val chosen = LyricsSource.pickHits(hits, "My Song", "The Band", "LP", 200_000)!!
+        assertEquals("1", chosen.id)
+        assertNotNull(chosen.synced)
+    }
+
+    @Test fun `instrumental recordings and loose lengths are handled`() {
+        val instrumental = LyricsSource.parseHits(AppJson.parseToJsonElement("""[
+            {"id":9,"trackName":"Prelude","artistName":"Composer","duration":120.0,"instrumental":true,"syncedLyrics":null,"plainLyrics":null}
+        ]"""))
+        assertTrue(LyricsSource.pickHits(instrumental, "Prelude", "Composer", null, 120_000)!!.instrumental)
+        // A live upload with a long intro: exact title and artist still win when the length is well off.
+        val live = LyricsSource.parseHits(AppJson.parseToJsonElement("""[
+            {"id":5,"trackName":"My Song","artistName":"The Band","duration":260.0,"syncedLyrics":"[00:01.00]One","plainLyrics":"One"}
+        ]"""))
+        assertEquals("5", LyricsSource.pickHits(live, "The Band - My Song", "", null, 200_000)!!.id)
+        // A different song at that length is still not accepted.
+        assertNull(LyricsSource.pickHits(live, "Another Song", "", null, 200_000))
+    }
+
+    @Test fun `upload clutter is removed from titles for lookup`() {
+        assertEquals("Song", LyricsSource.cleanTitle("Song (Official Music Video)"))
+        assertEquals("Song", LyricsSource.cleanTitle("Song (feat. Guest)"))
+        assertEquals("Song", LyricsSource.cleanTitle("Song - Official Video"))
+        assertEquals("Song (Someone Remix)", LyricsSource.cleanTitle("Song (Someone Remix)"))
     }
 }
 

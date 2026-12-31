@@ -15,6 +15,8 @@ import kotlinx.serialization.Serializable
 data class Settings(
     val wifiOnly: Boolean = true,
     val lyrics: Boolean = true,
+    /** Look up genres, release dates, credits and artwork from MusicBrainz and iTunes. */
+    val metadata: Boolean = true,
     val audius: Boolean = true,
     val archive: Boolean = true,
     val youtube: Boolean = true,
