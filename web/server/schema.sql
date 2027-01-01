@@ -48,3 +48,27 @@ create table if not exists reports (
   reason text not null check (char_length(reason) between 1 and 1000),
   created_at timestamptz not null default now()
 );
+
+-- Messages are private to their two participants. Store references, never audio or arbitrary URLs.
+create table if not exists direct_messages (
+  seq bigint generated always as identity primary key,
+  sender text not null references "user"(id) on delete cascade,
+  recipient text not null references "user"(id) on delete cascade,
+  client_id uuid not null,
+  body text not null check (char_length(body) <= 2000),
+  attachment jsonb,
+  created_at timestamptz not null default now(),
+  seen_at timestamptz,
+  check (sender <> recipient),
+  check (body <> '' or attachment is not null),
+  unique(sender, client_id)
+);
+create index if not exists messages_pair on direct_messages(sender, recipient, seq desc);
+create index if not exists messages_received on direct_messages(recipient, seq desc);
+create index if not exists messages_sent on direct_messages(sender, created_at desc);
+create index if not exists messages_unread on direct_messages(recipient, sender, seq) where seen_at is null;
+
+create table if not exists stratos_migrations (
+  name text primary key,
+  applied_at timestamptz not null default now()
+);

@@ -1,10 +1,10 @@
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
-import { auth } from "./auth.ts";
+import { auth, HANDLE, RESERVED } from "./auth.ts";
 import { pool, query } from "./db.ts";
 
-type User = { id: string; name: string; email: string; username?: string | null; bio?: string | null };
+type User = { id: string; name: string; username?: string | null; bio?: string | null };
 type Env = { Variables: { me: User | null } };
 
 const id = z.string().min(1).max(600);
@@ -51,7 +51,49 @@ app.onError((error, c) => {
 });
 app.notFound((c) => c.json({ message: "Not found" }, 404));
 
-app.on(["GET", "POST"], "/auth/*", (c) => auth.handler(c.req.raw));
+const credentials = z.strictObject({
+  username: z.string().trim().toLowerCase().regex(HANDLE, "Use 3–24 letters, digits or underscores"),
+  password: z.string().min(1).max(128),
+});
+
+app.get("/account-version", async c => {
+  c.header("Cache-Control", "no-store");
+  const rows = await query("select name from stratos_migrations where name='username-v1'");
+  return c.json({ version: rows.length });
+});
+
+app.get("/auth/available/:handle", async c => {
+  const handle = c.req.param("handle").toLowerCase();
+  const available = HANDLE.test(handle) && !RESERVED.has(handle) &&
+    !(await query('select 1 from "user" where username = $1', [handle])).length;
+  c.header("Cache-Control", "no-store");
+  return c.json({ available });
+});
+
+// Keep Better Auth's validation, password hashing and request throttling. Its required
+// address is an internal non-deliverable identifier, never accepted from a client.
+for (const action of ["sign-up", "sign-in"]) {
+  app.post("/auth/" + action + "/username", async c => {
+    const { username, password } = await read(c.req.raw, credentials);
+    const creating = action === "sign-up";
+    if (creating && (RESERVED.has(username) || password.length < 8))
+      throw new HTTPException(400, { message: RESERVED.has(username) ? "Choose another username" : "Use at least 8 characters" });
+    const url = new URL(c.req.url);
+    if (creating) url.pathname = "/api/auth/sign-up/email";
+    const headers = new Headers(c.req.raw.headers);
+    headers.delete("content-length");
+    headers.set("content-type", "application/json");
+    const data = creating ? { username, password, name: username, email: username + "@users.invalid" } : { username, password };
+    const response = await auth.handler(new Request(url, { method: "POST", headers, body: JSON.stringify(data) }));
+    if (!response.ok) return response;
+    const result = await response.json() as { token?: string; user?: User };
+    if (!result.token || !result.user) throw new HTTPException(409, { message: "Username unavailable. Try signing in." });
+    c.header("Cache-Control", "no-store");
+    return c.json({ token: result.token, user: { name: result.user.name, username: result.user.username } });
+  });
+}
+app.post("/auth/sign-out", c => auth.handler(c.req.raw));
+app.all("/auth/*", c => c.json({ message: "Update Stratos to use username sign-in" }, 410));
 
 app.use("*", async (c, next) => {
   const session = c.req.header("authorization") ? await auth.api.getSession({ headers: c.req.raw.headers }) : null;
@@ -92,10 +134,82 @@ signedIn.use("*", async (c, next) => {
   await next();
 });
 
+const attachment = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("track"), id: z.string().regex(/^yt:[\w-]{11}$/), title: text(400).min(1), artist: text(400) }),
+  z.object({ kind: z.literal("album"), id: z.string().regex(/^yt:(MPREb_|VL)[\w-]{4,80}$/), title: text(400).min(1) }),
+  z.object({ kind: z.literal("playlist"), id: z.uuid() }),
+]);
+const draft = z.strictObject({
+  clientId: z.uuid(), body: text(2000).trim().default(""), attachment: attachment.optional(),
+}).refine(m => m.body || m.attachment, "Write something or attach music");
+const messageFields = `m.seq::text as id, m.sender = $1 as mine, m.body,
+  (extract(epoch from m.created_at) * 1000)::bigint::float8 as at, m.seen_at is not null as seen,
+  case when m.attachment->>'kind' = 'playlist' then
+    (select jsonb_build_object('kind','playlist','id',p.id,'title',p.name)
+       from playlists p where p.id = (m.attachment->>'id')::uuid and p.is_public and not p.deleted and p.user_id = m.sender)
+    else m.attachment end as attachment, m.attachment is not null as attached`;
+
+signedIn.get("/messages", async c => {
+  const rows = await query(`with latest as (
+    select distinct on (peer) peer, seq from (
+      select recipient as peer, seq from direct_messages where sender = $1
+      union all select sender, seq from direct_messages where recipient = $1
+    ) pairs order by peer, seq desc
+  )
+  select u.username as handle, u.name, m.body, m.attachment is not null as attached,
+    (select count(*)::int from direct_messages d where d.recipient = $1 and d.sender = u.id and d.seen_at is null) as unread
+  from latest l join "user" u on u.id = l.peer join direct_messages m on m.seq = l.seq
+  where ${VISIBLE} order by l.seq desc limit 100`, [c.get("me").id]);
+  return c.json(rows);
+});
+
+const cursor = z.string().regex(/^[1-9][0-9]{0,18}$/).refine(s => BigInt(s) <= 9223372036854775807n);
+signedIn.get("/messages/:handle", async c => {
+  const me = c.get("me");
+  const peer = await person(me, c.req.param("handle"));
+  const before = cursor.optional().safeParse(c.req.query("before"));
+  if (!before.success) throw new HTTPException(400, { message: "Invalid page" });
+  return c.json(await query(`select ${messageFields} from direct_messages m
+    where ((sender=$1 and recipient=$2) or (recipient=$1 and sender=$2))
+    and ($3::bigint is null or seq < $3) order by seq desc limit 50`, [me.id, peer.id, before.data ?? null]));
+});
+
+signedIn.post("/messages/:handle/seen", async c => {
+  const me = c.get("me");
+  const peer = await person(me, c.req.param("handle"));
+  const { through } = await read(c.req.raw, z.object({ through: cursor }));
+  await query(`update direct_messages set seen_at=now()
+    where sender=$1 and recipient=$2 and seq <= $3 and seen_at is null`, [peer.id, me.id, through]);
+  return c.json({ ok: true });
+});
+
+signedIn.post("/messages/:handle", async c => {
+  const me = c.get("me");
+  const peer = await person(me, c.req.param("handle"));
+  if (peer.id === me.id) throw new HTTPException(400, { message: "Choose another person" });
+  const item = await read(c.req.raw, draft);
+  const ref = item.attachment;
+  if (ref?.kind === "playlist" && !(await query(
+    "select id from playlists where id=$1 and user_id=$2 and is_public and not deleted", [ref.id, me.id])).length)
+    throw new HTTPException(403, { message: "Only your public playlists can be sent" });
+  const values = [me.id, peer.id, item.clientId, item.body, ref ? JSON.stringify(ref) : null];
+  const [saved] = await query(`insert into direct_messages(sender,recipient,client_id,body,attachment)
+    select $1,$2,$3,$4,$5 where
+      (select count(*) from direct_messages where sender=$1 and created_at > now()-interval '1 minute') < 30
+      and not exists (select 1 from blocks where (blocker=$1 and blocked=$2) or (blocker=$2 and blocked=$1))
+    on conflict (sender,client_id) do nothing returning seq::text as id`, values);
+  if (saved) return c.json(saved);
+  const [prior] = await query(`select seq::text as id, recipient=$2 and body=$4 and attachment is not distinct from $5::jsonb as same
+    from direct_messages where sender=$1 and client_id=$3`, values);
+  if (prior?.same) return c.json({ id: prior.id });
+  if (prior) throw new HTTPException(409, { message: "This message identifier was already used" });
+  throw new HTTPException(429, { message: "Please wait before sending more messages" });
+});
+
 signedIn.get("/me", async (c) => {
   const me = c.get("me");
   const [profile] = await query(`select ${PERSON} from "user" u where u.id = $1`, [me.id]);
-  return c.json({ ...profile, email: me.email });
+  return c.json(profile);
 });
 
 signedIn.patch("/me", async (c) => {
