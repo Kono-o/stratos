@@ -163,13 +163,13 @@ test("explicit reset empties Stratos and invalidates every token, ordinary migra
   assert.equal(process.env.STRATOS_TEST_MEMORY, "yes");
   await migrate();
   assert.equal((await call("ben","GET","/me")).status, 200);
-  await pool.query(await readFile(new URL("../server/reset.sql", import.meta.url), "utf8"));
+  await pool.query(await readFile(new URL("./reset.sql", import.meta.url), "utf8"));
   for (const table of ["user", "account", "session", "verification", "rateLimit", "direct_messages", "reports", "blocks", "follows", "saved_items", "playlists"])
     assert.equal((await pool.query(`select count(*)::int as n from "${table}"`)).rows[0].n, 0, table);
   assert.equal((await call(null, "GET", "/account-version")).body.version, 1);
   const newUser = await call(null, "POST", "/auth/sign-up/username", { username: "ben", password: "another password" });
   assert.equal(newUser.status, 200);
-  await pool.query(await readFile(new URL("../server/reset.sql", import.meta.url), "utf8"));
+  await pool.query(await readFile(new URL("./reset.sql", import.meta.url), "utf8"));
   assert.equal((await pool.query('select count(*)::int as n from "user"')).rows[0].n, 1);
   for (const who of Object.keys(tokens)) assert.equal((await call(who, "GET", "/me")).status, 401);
 });
