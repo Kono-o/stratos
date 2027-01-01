@@ -27,6 +27,9 @@ create table if not exists playlists (
   updated_at bigint not null,
   deleted boolean not null default false
 );
+alter table playlists add column if not exists hidden_tracks jsonb not null default '[]';
+alter table playlists add column if not exists rules jsonb not null default '[]';
+alter table playlists add column if not exists children jsonb not null default '[]';
 create index if not exists playlists_owner on playlists (user_id, updated_at desc);
 create index if not exists playlists_public on playlists (user_id, updated_at desc) where is_public and not deleted;
 
@@ -72,3 +75,22 @@ create table if not exists stratos_migrations (
   name text primary key,
   applied_at timestamptz not null default now()
 );
+
+create table if not exists listening_rooms (
+  id uuid primary key,
+  owner_id text not null references "user"(id) on delete cascade,
+  guest_id text references "user"(id) on delete cascade,
+  revision int not null default 1,
+  state jsonb not null,
+  changed_at timestamptz not null default now(),
+  check (owner_id <> guest_id)
+);
+create index if not exists rooms_owner on listening_rooms(owner_id, changed_at desc);
+create index if not exists rooms_guest on listening_rooms(guest_id, changed_at desc);
+
+create table if not exists playback_backups (
+  user_id text primary key references "user"(id) on delete cascade,
+  data jsonb not null
+);
+
+create index if not exists rooms_participants on listening_rooms using gin ((state->'members'));

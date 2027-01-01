@@ -34,6 +34,87 @@ before(async () => {
 });
 after(() => setTimeout(() => process.exit(), 50).unref());
 
+test("private playback backups and playback advancing on a shared clock",async()=>{
+  const path="/playback-backup";
+  assert.equal((await call("ada","PUT",path,{version:1,groups:[["local:x","local:y"]]})).status,400);
+  assert.equal((await call("ada","PUT",path,{version:1,collections:{demo:{crossfade:4}}})).status,200);
+  assert.equal((await call("ben","GET",path)).status,404);
+  assert.equal((await call("ada","GET",path)).body.collections.demo.crossfade,4);
+  await call("ada","DELETE",path);
+  assert.equal((await call("ada","GET",path)).status,404);
+  const r="/rooms/"+(await call("ada","POST","/rooms",{name:"Playback",kind:"device"})).body.id;
+  const a={id:"yt:abcdefghijk",title:"A",artist:"B",durationMs:1000};
+  const b={...a,id:"yt:zyxwvutsrqp",durationMs:90000};
+  await call("ada","POST",r,{revision:1,action:"append",tracks:[a,b]});
+  const next=await call("ada","POST",r,{revision:2,action:"play",id:a.id,position:1100});
+  assert.equal(next.body.current,b.id);
+  assert.ok(next.body.position>=100);
+  await call("ada","POST",r,{revision:3,action:"close"});
+});
+
+test("group playlists require individual consent and immediate revocation",async()=>{
+  const made=await call("ada","POST","/rooms",{kind:"playlist",name:"Group",guest:"ben"});
+  const path="/rooms/"+made.body.id;
+  const edit=(user:string,revision:number,action:string,more={})=>call(user,"POST",path,{revision,action,...more});
+  assert.equal((await edit("ben",1,"accept")).status,200);
+  assert.equal((await edit("ada",2,"invite",{member:"cyd"})).body.members.length,2);
+  assert.equal((await call("cyd","GET",path)).body.tracks,undefined);
+  assert.equal((await edit("cyd",3,"accept")).body.editor,false);
+  const tracks=[{id:"yt:abcdefghijk",title:"Example",artist:"Artist"}];
+  assert.equal((await edit("cyd",4,"append",{tracks})).status,403);
+  await edit("ada",4,"editor",{member:"cyd"});
+  assert.equal((await edit("cyd",5,"append",{tracks})).body.tracks.length,1);
+  assert.equal((await edit("ada",6,"revoke",{member:"cyd"})).status,200);
+  assert.equal((await call("cyd","GET",path)).status,404);
+  await edit("ben",7,"close");
+  assert.equal((await call("ben","GET",path)).status,404);
+  await edit("ada",8,"close");
+});
+
+test("room invites, roles, concurrent edits and revocation", async () => {
+  const t={id:"yt:abcdefghijk",title:"A",artist:"B"};
+  const made=await call("ada","POST","/rooms",{name:"Together",kind:"party",guest:"ben",editor:false});
+  assert.equal(made.status,200,JSON.stringify(made.body));
+  const p="/rooms/"+made.body.id;
+  const edit=(who:string,revision:number,action:string,more={})=>call(who,"POST",p,{revision,action,...more});
+  assert.equal((await call("cyd","GET",p)).status,404);
+  assert.equal((await edit("ada",1,"append",{tracks:[t]})).status,200);
+  assert.equal((await call("ben","GET",p)).body.tracks,undefined);
+  assert.equal((await edit("ben",2,"accept")).status,200);
+  assert.equal((await edit("ben",3,"remove",{id:t.id})).status,403);
+  assert.equal((await edit("ada",3,"editor")).status,200);
+  assert.equal((await edit("ben",3,"remove",{id:t.id})).status,409);
+  assert.equal((await edit("ben",4,"remove",{id:t.id})).status,200);
+  assert.equal((await edit("ada",5,"undo")).body.tracks[0].id,t.id);
+  assert.equal((await edit("ben",6,"play",{id:t.id})).status,403);
+  assert.equal((await edit("ada",6,"play",{id:t.id,position:2000})).body.playing,true);
+  assert.equal((await edit("ben",7,"vote",{id:t.id})).body.votes[t.id],1);
+  const summaries=(await call("ben","GET","/rooms")).body;
+  assert.equal(summaries.length,1);
+  assert.equal(summaries[0].accepted,true);
+  assert.equal(summaries[0].tracks,undefined);
+  const results=await Promise.all([edit("ada",8,"listener"),edit("ben",8,"vote",{id:t.id})]);
+  assert.deepEqual(results.map(x=>x.status).sort(),[200,409]);
+  await call("ben","PUT","/people/ada/block");
+  assert.equal((await call("ben","GET",p)).status,404);
+  await call("ben","DELETE","/people/ada/block");
+});
+test("private devices and mutual blend disclosure",async()=>{
+  const open=async(kind:string,guest:string)=>(await call("ada","POST","/rooms",{name:"Test",kind,guest})).body.id;
+  const d=await open("device","");
+  assert.ok(d);
+  assert.equal((await call("ben","GET","/rooms/"+d)).status,404);
+  const path="/rooms/"+await open("blend","ben");
+  const t={id:"yt:abcdefghijk",title:"A",artist:"B"};
+  await call("ben","POST",path,{action:"accept",revision:1});
+  const first=await call("ada","POST",path,{revision:2,action:"picks",tracks:[t]});
+  assert.deepEqual(first.body.tracks,[]);
+  const mix=await call("ben","POST",path,{revision:3,action:"picks",tracks:[t,{...t,id:"yt:12345678901"}]});
+  assert.equal(mix.body.compatibility,50);
+  assert.equal(mix.body.tracks.length,2);
+  assert.equal((await call("ben","POST",path,{revision:4,action:"close"})).status,200);
+  assert.equal((await call("ada","GET",path)).status,404);
+});
 test("signs in with a handle and rejects wrong passwords, reserved and taken handles", async () => {
   assert.equal((await call(null, "POST", "/auth/sign-in/username", { username: "Ada", password: "correct horse" })).status, 200);
   assert.equal((await call(null, "POST", "/auth/sign-in/username", { username: "ada", password: "nope nope" })).status, 401);
@@ -153,6 +234,116 @@ test("message retries, references, read state, privacy and blocks", async () => 
   await call("ben", "PUT", "/people/reader/block");
   assert.equal((await send(message)).status, 404);
   assert.deepEqual((await call("reader", "GET", "/messages")).body, []);
+});
+
+test("linked playlists sync privately and concurrent loops are pruned without copying tracks", async () => {
+  const foreign = list({ isPublic: false });
+  assert.equal((await call("cyd", "POST", "/sync", { playlists: [foreign] })).status, 200);
+  const child = list({ isPublic: false, updatedAt: 1100 });
+  const parent = list({ children: [child.id, child.id, foreign.id, randomUUID()], tracks: [], updatedAt: 1200 });
+  const syncLists = async (...playlists: unknown[]) => {
+    const reply = await call("ben", "POST", "/sync", { playlists });
+    assert.equal(reply.status, 200);
+    return (id: string) => reply.body.playlists.find((p: any) => p.id === id);
+  };
+  let get = await syncLists(parent, child);
+  assert.deepEqual(get(parent.id).children, [child.id]);
+  assert.equal(get(parent.id).isPublic, false);
+  assert.deepEqual(get(parent.id).tracks, []);
+  assert.equal((await call(null, "GET", "/playlists/" + parent.id)).status, 404);
+  get = await syncLists({ ...child, updatedAt: 1300, children: [parent.id, child.id] });
+  assert.deepEqual(get(child.id).children, []);
+  assert.deepEqual(get(parent.id).children, [child.id]);
+  get = await syncLists({ ...parent, updatedAt: 1400, children: undefined, isPublic: true });
+  assert.deepEqual(get(parent.id).children, [child.id]);
+  assert.equal(get(parent.id).isPublic, false);
+  get = await syncLists({ ...child, updatedAt: 1500, deleted: true });
+  assert.deepEqual(get(parent.id).children, []);
+});
+
+test("smart rules are private, validated and preserved across edits by older clients", async () => {
+  const rules = [{ genre: "Jazz", fromYear: 1990, toYear: 1999, offline: true, order: "RECENT", limit: 20, mood: "calm", maxPlays: 5, minBpm: 70, minutes: 30, playedWithinDays: 30, restDays: 2, skipRestDays: 7 }];
+  const p = list({ tracks: [{ ...track(7), genres: ["Jazz"], releaseDate: "1995", albumArtist: "Group" }] });
+  const save = (changes: object) => call("ben", "POST", "/sync", { playlists: [{ ...p, ...changes }] });
+  for (const invalid of [{ limit: 501 }, { limit: 0 }, { fromYear: 2010, toYear: 2009 }, { order: "bad" }, { minutes: 0 }, { minutes: 1441 },
+    { playedWithinDays: 0 }, { skipRestDays: 3651 }, { restDays: -1 }, { playedWithinDays: 5, restDays: 5 },
+    { playedWithinDays: 1, maxPlays: 0 }, { minBpm: 120, maxBpm: 119 }, { minPlays: 1, maxPlays: 0 }, { items: [] }])
+    assert.equal((await save({ rules: [invalid] })).status, 400);
+  const created = await save({ rules });
+  assert.equal(created.status, 200);
+  const stored = created.body.playlists.find((r: any) => r.id === p.id);
+  assert.deepEqual(stored.rules, rules);
+  assert.equal(stored.isPublic, false);
+  assert.equal(stored.tracks[0].releaseDate, "1995");
+  assert.deepEqual(stored.tracks[0].genres, ["Jazz"]);
+  const old = await save({ updatedAt: 2000, isPublic: true });
+  assert.deepEqual(old.body.playlists.find((r: any) => r.id === p.id).rules, rules);
+  assert.equal((await call(null, "GET", "/playlists/" + p.id)).status, 404);
+  const cleared = await save({ updatedAt: 3000, rules: [] });
+  assert.equal(cleared.body.playlists.find((r: any) => r.id === p.id).isPublic, true);
+  const shared = await call(null, "GET", "/playlists/" + p.id);
+  assert.equal(shared.status, 200);
+  assert.equal(shared.body.rules, undefined);
+});
+
+test("album references survive sync while malformed slots fall back to individual tracks", async () => {
+  const albumSlot = { release: "yt:MPREb_test", position: 1, size: 2, edition: randomUUID() };
+  const playlist = list({ isPublic: false, tracks: [
+    { ...track(1), id: "yt:first", albumSlot },
+    { ...track(2), id: "yt:second", albumSlot: { ...albumSlot, position: -1 } },
+  ] });
+  const response = await call("ben", "POST", "/sync", { playlists: [playlist] });
+  assert.equal(response.status, 200);
+  const songs = response.body.playlists.find((p: any) => p.id === playlist.id).tracks;
+  assert.deepEqual(songs[0].albumSlot, albumSlot);
+  assert.equal(songs[1].albumSlot, null);
+});
+
+test("hidden tracks stay private across legacy edits and clear explicitly", async () => {
+  const base = list({ tracks: [] });
+  const post = (over: object) => call("ben", "POST", "/sync", { playlists: [{ ...base, ...over }] });
+  const read = async (over: object) => {
+    const reply = await post(over);
+    assert.equal(reply.status, 200);
+    return reply.body.playlists.find((p: any) => p.id === base.id);
+  };
+  const hidden = await read({ excluded: ["yt:1", "yt:1", "yt:2"] });
+  assert.deepEqual(hidden.excluded, ["yt:1", "yt:2"]);
+  assert.equal(hidden.isPublic, false);
+  const legacy = await read({ updatedAt: 1100 });
+  assert.equal(legacy.isPublic, false);
+  assert.deepEqual(legacy.excluded, hidden.excluded);
+  assert.equal((await post({ excluded: ["local:private"] })).status, 400);
+  assert.equal((await post({ excluded: Array(501).fill("yt:1") })).status, 400);
+  const restored = await read({ updatedAt: 1200, excluded: [] });
+  assert.deepEqual(restored.excluded, []);
+  assert.equal(restored.isPublic, true);
+});
+
+test("ordered smart sections survive edits from legacy clients and remain private", async () => {
+  const base = list({ tracks: [] });
+  const post = (over: object) => call("ben", "POST", "/sync", { playlists: [{ ...base, ...over }] });
+  const read = async (over: object) => {
+    const response = await post(over);
+    assert.equal(response.status, 200);
+    return response.body.playlists.find((p: any) => p.id === base.id);
+  };
+  const sections = [{ name: "Warmup", genre: "Jazz", limit: 2 }, { name: "Rotation", enabled: false, order: "DAILY" }];
+  const created = await read({ sections });
+  assert.deepEqual(created.sections, sections);
+  assert.deepEqual(created.rules, []);
+  assert.equal(created.isPublic, false);
+  const old = await read({ updatedAt: 1100, name: "Rename", rules: [] });
+  assert.deepEqual(old.sections, sections);
+  assert.equal(old.name, "Rename");
+  assert.equal(old.isPublic, false);
+  assert.equal((await post({ sections: Array(13).fill({}) })).status, 400);
+  assert.equal((await post({ sections: [{ name: "x".repeat(61) }] })).status, 400);
+  const reversed = await read({ updatedAt: 1200, sections: [...sections].reverse() });
+  assert.deepEqual(reversed.sections, [...sections].reverse());
+  const cleared = await read({ updatedAt: 1300, sections: [] });
+  assert.deepEqual(cleared.sections, []);
+  assert.equal(cleared.isPublic, true);
 });
 
 // This suite must never truncate a configured or remote database.
