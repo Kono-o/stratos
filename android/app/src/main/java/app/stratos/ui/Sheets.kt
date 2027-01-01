@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import app.stratos.R
+import app.stratos.data.playlistIds
 import app.stratos.source.Lyrics
 import app.stratos.source.YouTube
 
@@ -69,7 +70,13 @@ fun Sheets() {
         is Sheet.Info -> Bottom(close) { SongInfo(sheet) }
         is Sheet.AddTo -> Bottom(close) { AddTo(sheet) }
         is Sheet.NewPlaylist -> Bottom(close) { NewPlaylist(sheet) }
+        is Sheet.CollectionOptions -> Bottom(close) { CollectionSettings(sheet.id) }
+        is Sheet.SmartPlaylist -> Bottom(close) { SmartPlaylist(sheet.id) }
+        is Sheet.PlaylistLinks -> Bottom(close) { PlaylistLinks(sheet.id) }
         is Sheet.EditPlaylist -> Bottom(close) { EditPlaylist(sheet.id) }
+        is Sheet.LinkSongs -> Bottom(close) { LinkSongs(sheet.track) }
+        is Sheet.EditTags -> Bottom(close) { EditTags(sheet.track) }
+        is Sheet.Send -> Bottom(close) { SendSheet(sheet.attachment) }
         is Sheet.AddMusic -> Bottom(close) { AddMusic() }
         is Sheet.Link -> Bottom(close) { AddLink(sheet.address) }
         is Sheet.Sleep -> Bottom(close) { SleepTimer() }
@@ -97,14 +104,64 @@ private fun TrackMenu(sheet: Sheet.TrackMenu) {
             Text("${t.artist}, from ${t.source}", Modifier.padding(top = 3.dp), Ink.Soft, style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
+    sheet.inheritedIn?.let { parent ->
+        MatchExplanation(parent, t.id)
+        Item(R.drawable.ic_close, "Hide in this playlist", done {
+            shell.act("Hidden here · Restore in Linked playlists") { shell.library.exclude(parent, t.id, true) }
+        })
+        Item(R.drawable.ic_playlist_add, "Keep as a direct song", done {
+            shell.act("Kept in this playlist") { shell.library.addToPlaylist(parent, listOf(t)) }
+        })
+    }
+    if (t.isLocal) Item(R.drawable.ic_edit, "Edit song details") { shell.sheet = Sheet.EditTags(t) }
+    if (t.id.startsWith("yt:") && shell.cloud.session.watch(null) != null) Item(R.drawable.ic_person, "Send song") {
+        shell.sheet = Sheet.Send(app.stratos.cloud.MusicRef("track", t.id, t.title, t.artist))
+    }
+    val privacy = shell.graph.prefs.privacy
+    val incognito = privacy.session.watch(privacy.session.value).active
+    if(t.isEpisode) t.showId?.let { id ->
+        Item(R.drawable.ic_album,"Open show · ${t.artist}",done { shell.go(ShowRoute(id,t.artist)) })
+        if(shell.player.now.value.track?.id==t.id) t.chapters.forEach { chapter ->
+            Item(R.drawable.ic_history,"${clock(chapter.at)} · ${chapter.title}",done { shell.player.seek(chapter.at) })
+        }
+    }
+    if (t.isEpisode && !incognito && shell.player.now.watch(shell.player.now.value).track?.id==t.id) {
+        val prefs=shell.graph.prefs
+        val marks=prefs.settings.watch(prefs.settings.value).bookmarks[t.id].orEmpty()
+        Item(R.drawable.ic_pin, "Bookmark this position", done {
+            val at=shell.player.lyricPosition().coerceAtLeast(0)
+            prefs.update { it.copy(bookmarks=it.bookmarks+(t.id to (marks+at).distinct().takeLast(30).sorted())) }
+            shell.graph.say("Saved at ${clock(at)}")
+        })
+        marks.forEach { at ->
+            Item(R.drawable.ic_history,"Jump to ${clock(at)}",done { shell.player.seek(at) })
+        }
+        if(marks.isNotEmpty()) Item(R.drawable.ic_undo,"Remove last bookmark") {
+            prefs.update { it.copy(bookmarks=it.bookmarks+(t.id to marks.dropLast(1))) }
+        }
+    }
+    Item(R.drawable.ic_history, if (incognito) "End incognito" else "Start incognito", done { shell.setPrivate(!incognito) })
     Item(R.drawable.ic_info, "Song info") { shell.sheet = Sheet.Info(t) }
+    Item(R.drawable.ic_link, "Linked songs") { shell.sheet = Sheet.LinkSongs(t) }
     Item(if (liked) R.drawable.ic_favorite_fill else R.drawable.ic_favorite, if (liked) "Unlike" else "Like", done { shell.act { shell.library.setLiked(t, !liked) } })
     Item(R.drawable.ic_playlist_play, "Play next", done { shell.player.playNext(t); shell.graph.say("Playing next") })
     Item(R.drawable.ic_queue_music, "Add to queue", done { shell.player.enqueue(listOf(t)); shell.graph.say("Added to queue") })
+    if (!t.isEpisode && t.id.startsWith("yt:")) Item(R.drawable.ic_shuffle, "Start song radio", done {
+        shell.graph.say("Finding songs like ${t.title}")
+        shell.act {
+            val related = shell.catalog.radio(t)
+            if (related.isEmpty()) error("No related songs for this track")
+            shell.player.play(listOf(t) + related)
+            shell.playerOpen = true
+        }
+    })
     Item(R.drawable.ic_playlist_add, "Add to playlist") { shell.sheet = Sheet.AddTo(listOf(t)) }
     if (sheet.playlist != null) {
         fun edit(change: (MutableList<app.stratos.data.Track>) -> Unit) = done {
-            shell.act { shell.library.setPlaylistTracks(sheet.playlist, shell.library.playlistTracksNow(sheet.playlist).toMutableList().also(change)) }
+            shell.act { shell.library.editPlaylistTracks(sheet.playlist) { tracks ->
+                check(tracks.getOrNull(sheet.index)?.id == t.id) { "This playlist changed. Open the song again." }
+                change(tracks)
+            } }
         }
         if (sheet.index > 0) Item(R.drawable.ic_drag_indicator, "Move to top", edit { it.add(0, it.removeAt(sheet.index)) })
         Item(R.drawable.ic_close, "Remove from this playlist", edit { it.removeAt(sheet.index) })
@@ -126,8 +183,21 @@ private fun AddTo(sheet: Sheet.AddTo) {
     val lists = shell.library.keep("playlists") { shell.library.playlists }.watch(null).orEmpty()
     Text("Add to playlist", Modifier.padding(horizontal = Gutter).padding(bottom = 10.dp), style = Type.Section)
     ListRow("New playlist", "Start with ${count(sheet.tracks.size, "song")}", null, { shell.sheet = Sheet.NewPlaylist(sheet.tracks) }) { Box(it.well(Corner.Art), Alignment.Center) { Glyph(R.drawable.ic_add) } }
+    var repeats by remember(sheet) { mutableStateOf(false) }
+    if (lists.isNotEmpty()) SettingRow("Allow duplicates", "By default, skip songs already added directly", repeats) { repeats = !repeats }
     lists.forEach { p ->
-        ListRow(p.name, count(p.count, "song"), null, { shell.sheet = null; shell.act("Added to ${p.name}") { shell.library.addToPlaylist(p.id, sheet.tracks) } }) { Covers(p.covers, it.clip(RoundedCornerShape(Corner.Art))) }
+        ListRow(p.name, count(p.count, "song"), null, {
+            shell.sheet = null
+            shell.act {
+                val n = shell.library.addToPlaylist(p.id, sheet.tracks, repeats)
+                shell.graph.say(when (n) {
+                    0 -> "Already in ${p.name}"
+                    sheet.tracks.size -> "Added to ${p.name}"
+                    else -> "Added $n · Skipped ${sheet.tracks.size - n} duplicates"
+                })
+                if (n == 1) sheet.tracks.singleOrNull()?.let { shell.catalog.checkAlbum(p.id, it) }
+            }
+        }) { Covers(p.covers, it.clip(RoundedCornerShape(Corner.Art))) }
     }
 }
 
@@ -159,7 +229,9 @@ private fun EditPlaylist(id: String) {
         Field(name, { name = it.take(100) }, "Name")
         Field(about, { about = it.take(500) }, "Description", singleLine = false)
     }
-    SettingRow("Public", if (session == null) "Sign in to share playlists" else "Shows on your profile, and anyone with the link can open it", public && session != null) { if (session == null) { shell.sheet = null; shell.go(AuthRoute()) } else public = !public }
+    if (row.rule != null || row.children.playlistIds().isNotEmpty() || row.excluded != "[]") SettingRow("Private dynamic playlist", "Make a snapshot to share an independent copy.") {
+        shell.sheet = Sheet.PlaylistLinks(id)
+    } else SettingRow("Public", if (session == null) "Sign in to share playlists" else "Shows on your profile, and anyone with the link can open it", public && session != null) { if (session == null) { shell.sheet = null; shell.go(AuthRoute()) } else public = !public }
     Column(Modifier.padding(horizontal = Gutter, vertical = 14.dp), Arrangement.spacedBy(10.dp)) {
         Action("Save", Modifier.fillMaxWidth(), enabled = name.isNotBlank()) { shell.sheet = null; shell.act { shell.library.editPlaylist(id) { it.copy(name = name.trim(), description = about.trim(), isPublic = public) } } }
         Action(if (sure) "Tap again to delete" else "Delete playlist", Modifier.fillMaxWidth(), R.drawable.ic_delete, primary = false) {
@@ -173,9 +245,8 @@ private fun AddMusic() {
     val shell = LocalShell.current
     Text("Add music", Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp), style = Type.Section)
     SettingRow("New playlist", icon = R.drawable.ic_playlist_add) { shell.sheet = Sheet.NewPlaylist() }
-    SettingRow("Import audio files", "Copies them into Stratos so they always work offline", icon = R.drawable.ic_upload_file) { shell.importFiles() }
-    SettingRow("Add from a link", "A YouTube video, album or playlist, or a recording under an open licence", icon = R.drawable.ic_link) { shell.sheet = Sheet.Link() }
-    SettingRow("Connect a music server", "Navidrome, Funkwhale and other Subsonic servers", icon = R.drawable.ic_dns) { shell.sheet = null; shell.go(SourcesRoute) }
+    SettingRow("Import audio files", "Copy music from this device") { shell.importFiles() }
+    SettingRow("Add from a link", "A YouTube Music song, album or playlist", icon = R.drawable.ic_link) { shell.sheet = Sheet.Link() }
 }
 
 @Composable
@@ -184,16 +255,14 @@ private fun AddLink(start: String) {
     var link by remember { mutableStateOf(start) }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
-    val session = shell.cloud.session.watch(null)
     val video = remember(link) { YouTube.videoId(link) }
     val playlist = remember(link) { video == null && YouTube.albumKey(link) != null }
     Column(Modifier.padding(horizontal = Gutter), Arrangement.spacedBy(14.dp)) {
         Text("Add from a link", style = Type.Section)
-        Text("Paste a YouTube video, album or playlist link to play and save it. Pages from Wikimedia Commons, the Internet Archive and other sites work too when the uploader gave the recording a Creative Commons or public domain licence.", color = Ink.Soft, style = Type.Body)
+        Text("Paste a YouTube Music song, album or playlist link.", color = Ink.Soft, style = Type.Body)
         Field(link, { link = it.trim() }, "https://", keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri))
         problem?.let { Text(it, style = Type.Body) }
-        if (session == null && video == null && !playlist) return@Column Action("Sign in to add links from other sites", Modifier.fillMaxWidth()) { shell.sheet = null; shell.go(AuthRoute()) }
-        Action(if (busy) "Looking it up" else "Add to library", Modifier.fillMaxWidth(), enabled = link.startsWith("https://") && !busy) {
+        Action(if (busy) "Looking it up" else "Add to library", Modifier.fillMaxWidth(), enabled = (video != null || playlist) && !busy) {
             busy = true; problem = null
             shell.scope.launchCatching({ problem = explain(it); busy = false }) {
                 if (playlist) {
@@ -284,7 +353,7 @@ private fun SongInfo(sheet: Sheet.Info) {
     }
 
     LaunchedEffect(sheet.track.id, settings.metadata) {
-        if (settings.metadata && track.enrichedAt == 0L) fetch(false)
+        if (!track.isLocal && settings.metadata && track.enrichedAt == 0L) fetch(false)
     }
 
     Row(Modifier.padding(horizontal = Gutter, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -317,10 +386,14 @@ private fun SongInfo(sheet: Sheet.Info) {
         date?.let { add("Released" to it) }
         track.releaseType?.let { add("Release" to it) }
         if (track.trackNumber != null || track.discNumber != null) {
-            add("Position" to listOfNotNull(track.discNumber?.let { "Disc $it" }, track.trackNumber?.let { "Track $it" }).joinToString(", "))
+            val parts = buildList {
+                track.discNumber?.let { d -> add("Disc $d" + (track.discCount?.takeIf { it > 1 }?.let { " of $it" }.orEmpty())) }
+                track.trackNumber?.let { n -> add("Track $n" + (track.trackCount?.takeIf { it > 0 }?.let { " of $it" }.orEmpty())) }
+            }
+            add("Position" to parts.joinToString(", "))
         }
-        if (genres.isNotEmpty()) add("Genres" to genres.joinToString(", "))
-        if (tags.isNotEmpty()) add("Tags" to tags.joinToString(", "))
+        if (genres.isNotEmpty()) add("Genres" to genres.joinToString(", ") { it.replaceFirstChar { c -> c.uppercase() } })
+        if (tags.isNotEmpty()) add("Tags" to tags.joinToString(", ") { it.replaceFirstChar { c -> c.uppercase() } })
         track.mood?.let { add("Mood" to it) }
         track.explicit?.let { add("Explicit" to if (it) "Yes" else "No") }
     }
@@ -355,8 +428,8 @@ private fun SongInfo(sheet: Sheet.Info) {
     if (!settings.lyrics) {
         InfoLine("Lyrics", "Turned off in Sound settings")
     } else {
-        val key = "lyrics:${track.id}"
-        val load = load(key) { java.util.Optional.ofNullable(shell.graph.lyrics.find(track)) }
+        val key = "lyrics:${track.id}:${settings.lyricLibraries.sorted()}"
+        val load = load(key) { java.util.Optional.ofNullable(shell.graph.lyrics.find(track, settings.lyricLibraries)) }
         val lyrics = load.value?.orElse(null)
         when {
             load is Load.Busy -> InfoLine("Lyrics", "Looking up lyrics…")
@@ -365,6 +438,7 @@ private fun SongInfo(sheet: Sheet.Info) {
             lyrics.instrumental -> InfoLine("Lyrics", "Instrumental, no words")
             else -> {
                 InfoLine("Lyrics", lyricsPreview(lyrics))
+                InfoLine("Library", lyrics.provider)
                 InfoLine("Timing", if (lyrics.synced) (if (lyrics.wordSync) "Synced word by word" else "Synced to the song") else "Plain text")
             }
         }
@@ -376,8 +450,41 @@ private fun SongInfo(sheet: Sheet.Info) {
             icon = R.drawable.ic_info, primary = false, enabled = !looking,
         ) { fetch(true) }
         Text(
-            "Genres, credits, artwork and identifiers come from MusicBrainz and the iTunes Search API. They are kept on this phone.",
+            "Genres, credits, artwork and identifiers come from MusicBrainz and the iTunes Search API whenever a song plays or you open Song info. They are kept on this phone.",
             Modifier.padding(horizontal = Gutter).padding(top = 10.dp, bottom = 8.dp), Ink.Faint, style = Type.Small,
         )
+    }
+}
+
+@Composable
+private fun EditTags(track: app.stratos.data.Track) {
+    val shell = LocalShell.current
+    var title by remember { mutableStateOf(track.title) }
+    var artist by remember { mutableStateOf(track.artist) }
+    var album by remember { mutableStateOf(track.album.orEmpty()) }
+    var genre by remember { mutableStateOf(track.genres.ifEmpty { listOfNotNull(track.genre) }.joinToString(", ")) }
+    var year by remember { mutableStateOf(track.releaseYear?.toString().orEmpty()) }
+    Column(Modifier.padding(horizontal = Gutter), Arrangement.spacedBy(8.dp)) {
+        Text("Edit song details", style = Type.Section)
+        Field(title, { title = it }, "Title")
+        Field(artist, { artist = it }, "Artist")
+        Field(album, { album = it }, "Album")
+        Field(genre, { genre = it }, "Genres, separated by commas")
+        Field(year, { year = it.filter(Char::isDigit).take(4) }, "Release year")
+        Action("Save on device", Modifier.fillMaxWidth(), enabled = title.isNotBlank() && artist.isNotBlank() &&
+            (year.isEmpty() || year.toIntOrNull() in 1000..9999)) {
+            val genres = genre.split(',').map(String::trim).filter(String::isNotEmpty).distinct()
+            val edited = track.copy(title = title.trim(), artist = artist.trim(), album = album.trim().ifEmpty { null },
+                genre = genres.firstOrNull(), genres = genres, enrichedAt = System.currentTimeMillis(),
+                releaseDate = if (year == track.releaseYear?.toString().orEmpty()) track.releaseDate else year.ifEmpty { null })
+            shell.sheet = null
+            shell.act("Song details saved") {
+                shell.library.updateTrack(edited)
+                shell.player.updateTrack(edited)
+                if (edited.title != track.title || edited.artist != track.artist || edited.album != track.album) {
+                    shell.reload("lyrics:${track.id}:${shell.graph.prefs.settings.value.lyricLibraries.sorted()}")
+                }
+            }
+        }
     }
 }

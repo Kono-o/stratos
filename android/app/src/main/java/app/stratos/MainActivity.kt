@@ -5,7 +5,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -69,7 +69,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val incoming = MutableStateFlow<Intent?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -78,7 +78,6 @@ class MainActivity : ComponentActivity() {
         StratosApp.graph.player.connect()
         if (savedInstanceState == null) {
             incoming.value = intent
-            StratosApp.graph.updates.checkOnStart()
         }
         setContent { StratosTheme { App(incoming) } }
     }
@@ -90,6 +89,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        StratosApp.graph.updates.checkOnStart()
         StratosApp.graph.cloud.requestSync(500)
     }
 
@@ -112,7 +112,7 @@ private fun App(incoming: MutableStateFlow<Intent?>) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { files ->
         if (files.isNotEmpty()) scope.launchCatching({ graph.say(explain(it)) }) {
             var done = 0
-            files.forEach { file -> if (runCatching { graph.library.importFile(file) }.isSuccess) done++ }
+            files.forEach { file -> if (app.stratos.source.attempt { graph.library.importFile(file) } != null) done++ }
             graph.say(if (done == files.size) "Imported ${count(done, "song")}" else "Imported $done of ${files.size}. The rest couldn't be read.")
         }
     }
@@ -128,6 +128,7 @@ private fun App(incoming: MutableStateFlow<Intent?>) {
         val i = intent ?: return@LaunchedEffect
         incoming.value = null
         when {
+            i.action=="app.stratos.RELEASES" -> shell.go(ReleasesRoute)
             i.getBooleanExtra(MainActivity.OPEN_PLAYER, false) -> shell.playerOpen = true
             i.action == Intent.ACTION_SEND -> Regex("""https://\S+""").find(i.getStringExtra(Intent.EXTRA_TEXT).orEmpty())?.let { shell.sheet = Sheet.Link(it.value) }
             i.action == Intent.ACTION_VIEW -> i.data?.lastPathSegment?.let { shell.go(SharedRoute(it)) }
@@ -163,7 +164,9 @@ private fun App(incoming: MutableStateFlow<Intent?>) {
             val deck by remember { derivedStateOf { shell.deck.value > 0f || shell.playerOpen } }
             if (deck) DeckScreen()
             Sheets()
-            if (welcomed && shell.sheet == null) UpdateSheet()
+            val active by nav.currentBackStackEntryAsState()
+            if (welcomed && !typing && shell.sheet == null && active?.destination?.hasRoute(AuthRoute::class) != true &&
+                active?.destination?.hasRoute(ChatRoute::class) != true) UpdateSheet()
             AnimatedVisibility(!welcomed, enter = fadeIn(), exit = fadeOut(tween(450)) + scaleOut(tween(450), 1.12f)) { Welcome() }
             Messages(Modifier.align(Alignment.BottomCenter).padding(bottom = dock + 8.dp))
         }
@@ -207,6 +210,12 @@ private fun Screens(shell: Shell, padding: PaddingValues, modifier: Modifier) = 
         page(StorageRoute::class) { StorageScreen(padding) }
         page(AccountRoute::class) { AccountScreen(padding) }
         page(HistoryRoute::class) { HistoryScreen(padding) }
+        page(ShowRoute::class) { ShowScreen(it.toRoute<ShowRoute>(),padding) }
+        page(ReleasesRoute::class) { ReleasesScreen(padding) }
+        page(RoomsRoute::class) { RoomsScreen(padding) }
+        page(ListeningRoute::class) { ListeningScreen(it.toRoute<ListeningRoute>().discover, padding) }
+        page(InboxRoute::class) { InboxScreen(padding) }
+        page(ChatRoute::class) { ChatScreen(it.toRoute<ChatRoute>().handle, padding) }
         page(AuthRoute::class) { AuthScreen(it.toRoute<AuthRoute>().create, padding) }
         page(AlbumRoute::class) { AlbumScreen(it.toRoute<AlbumRoute>().id, padding) }
         page(ArtistRoute::class) { ArtistScreen(it.toRoute<ArtistRoute>().id, padding) }

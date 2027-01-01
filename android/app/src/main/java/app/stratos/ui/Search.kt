@@ -69,7 +69,7 @@ import androidx.compose.ui.unit.dp
 import app.stratos.R
 import app.stratos.cloud.Person
 import app.stratos.data.Track
-import app.stratos.source.Audius
+import app.stratos.source.YouTube
 import app.stratos.source.SearchResults
 import kotlinx.coroutines.delay
 
@@ -79,7 +79,9 @@ fun SearchScreen(padding: PaddingValues) {
     val focus = LocalFocusManager.current
     val query = shell.query.trim()
 
-    LaunchedEffect(query) {
+    val offline = shell.graph.prefs.settings.watch(shell.graph.prefs.settings.value).offlineMode
+    LaunchedEffect(query, offline) {
+        if (offline) { shell.results = null; return@LaunchedEffect }
         if (query.length < 2) { shell.results = null; return@LaunchedEffect }
         if (shell.results?.query == query && shell.results?.pending == 0) return@LaunchedEffect
         delay(350)
@@ -89,13 +91,28 @@ fun SearchScreen(padding: PaddingValues) {
     Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
         PageTitle("Search")
         Field(
-            shell.query, { shell.query = it }, "Songs, artists, albums or people", Modifier.padding(horizontal = Gutter), R.drawable.ic_search,
+            shell.query, { shell.query = it }, if (offline) "Search saved music" else "Music, podcasts or people", Modifier.padding(horizontal = Gutter), R.drawable.ic_search,
             KeyboardOptions(imeAction = ImeAction.Search, capitalization = KeyboardCapitalization.None),
             KeyboardActions(onSearch = { focus.clearFocus(); shell.graph.prefs.addSearch(query) }),
         ) { if (shell.query.isNotEmpty()) IconButton(R.drawable.ic_close, "Clear search", tint = Ink.Soft, size = 20.dp) { shell.query = "" } }
         val bottom = PaddingValues(bottom = padding.calculateBottomPadding())
         val results = shell.results
-        if (query.length < 2) Browse(bottom) else if (results != null) Results(results, bottom) else RowPlaceholders()
+        if (offline) {
+            val tracks = shell.library.keep("downloaded tracks") { shell.library.downloadedTracks }.watch(null).orEmpty()
+            val downloads = shell.library.keep("downloads") { shell.library.downloads }.watch(null).orEmpty()
+            val states = remember(downloads) { downloads.associateBy { it.trackId } }
+            val matches = remember(tracks, states, query) {
+                app.stratos.data.offlineSongs(tracks, states, app.stratos.data.OfflineFilter.READY, query)
+            }
+            val current = shell.player.now.watch(shell.player.now.value).track?.id
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = bottom) {
+                if (matches.isEmpty()) item { Notice("No offline matches", "Try another search or import music from your phone.") }
+                else {
+                    item { PlayBar(matches, count(matches.size, "saved song"), true) }
+                    songs(matches, current, states, shell, offline = true)
+                }
+            }
+        } else if (query.length < 2) Browse(bottom) else if (results != null) Results(results, bottom) else RowPlaceholders()
     }
 }
 
@@ -141,8 +158,8 @@ private fun GenreDial(padding: PaddingValues, modifier: Modifier) {
             while (a < 40f) { rotate(a, c) { val long = Math.floorMod(-k, 5) == 0; drawLine(Color.White.copy(alpha = if (long) .8f else .32f), c + Offset(r - (if (long) 13.dp else 8.dp).toPx(), 0f), c + Offset(r - 3.dp.toPx(), 0f), 1.dp.toPx()) }; a += 1.2f; k-- }
         }
         LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(top = 22.dp, bottom = padding.calculateBottomPadding() + 40.dp)) {
-            items(Audius.genres.size, { Audius.genres[it] }) { i ->
-                val genre = Audius.genres[i]
+            items(YouTube.genres.size, { YouTube.genres[it] }) { i ->
+                val genre = YouTube.genres[i]
                 val touch = remember { MutableInteractionSource() }
                 val held by touch.collectIsPressedAsState()
                 val press by animateFloatAsState(if (held) 1f else 0f, spring(.4f, 600f), label = "press")
@@ -184,7 +201,11 @@ private fun Results(r: SearchResults, padding: PaddingValues) {
     val shell = LocalShell.current
     val now = shell.player.now.watch(shell.player.now.value)
     val session = shell.cloud.session.watch(null)
-    val people = if (session != null) load("people:${r.query}", 60_000) { shell.cloud.people(r.query) } else null
+    val episodes = if (shell.searchTab == 5) load("episodes:${r.query}", 300_000) {
+        delay(250)
+        YouTube.episodes(r.query)
+    } else null
+    val people = if (session != null && shell.searchTab == 4) load("people:${r.query}", 60_000) { shell.cloud.people(r.query) } else null
     val saved = shell.library.keep("downloads") { shell.library.downloads }.watch(null).orEmpty().filter { it.state == "done" }.map { it.trackId }.toSet()
 
     fun LazyListScope.songs(list: List<Track>, prefix: String, queue: List<Track> = list) = items(list.size, { "$prefix ${list[it].id}" }) { i ->
@@ -205,7 +226,7 @@ private fun Results(r: SearchResults, padding: PaddingValues) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Tabs(listOf("All", "Songs", "Albums", "Artists", "People"), shell.searchTab, Modifier.padding(top = 12.dp)) { shell.searchTab = it }
+        Tabs(listOf("All", "Songs", "Releases", "Artists", "People", "Podcasts"), shell.searchTab, Modifier.padding(top = 12.dp)) { shell.searchTab = it }
         LazyColumn(Modifier.weight(1f), list, contentPadding = padding) {
             val songs = r.tracks.filter { t -> r.library.none { it.id == t.id } }
             when (shell.searchTab) {
@@ -232,11 +253,37 @@ private fun Results(r: SearchResults, padding: PaddingValues) {
                 1 -> songs(r.library + songs, "all")
                 2 -> items(r.albums.size, { r.albums[it].id }) { i ->
                     val a = r.albums[i]
-                    ListRow(a.title, a.artist, sourceLabel(a.id), { shell.open(a) }) { JewelCase(a.art, it) }
+                    ListRow(a.title, a.artist, if (a.isPlaylist) "Playlist" else "Album", { shell.open(a) }) { JewelCase(a.art, it) }
                 }
                 3 -> items(r.artists.size, { r.artists[it].id }) { i ->
                     val a = r.artists[i]
                     ListRow(a.name, if (a.followers > 0) count(a.followers, "follower") else "Artist", null, { shell.go(ArtistRoute(a.id)) }) { m -> Glass(m) { DotPicture(a.art, 30, 30, Modifier.fillMaxSize(), a.name) } }
+                }
+                5 -> when {
+                    episodes is Load.Failed -> item { Notice("Couldn’t find episodes", episodes.message, action = "Retry") { shell.reload("episodes:${r.query}") } }
+                    episodes?.value == null -> item { RowPlaceholders() }
+                    else -> {
+                        val found = episodes.value.orEmpty()
+                        if (found.isEmpty()) item { Notice("No episodes found", "Try a show name or episode title.") }
+                        else {
+                            val shows=found.filter { it.showId!=null }.distinctBy { it.showId }.take(5)
+                            if(shows.isNotEmpty()) item {
+                                SectionTitle("Shows")
+                                LazyRow(contentPadding=PaddingValues(horizontal=Gutter),horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                                    for(t in shows) item(t.showId){Action(t.artist.take(42),primary=false){shell.go(ShowRoute(t.showId!!,t.artist))}}
+                                }
+                            }
+                            item { SectionTitle("Podcast episodes") }
+                            items(found.size, { found[it].id }) { i ->
+                                val episode = found[i]
+                                TrackRow(episode, playing = episode.id == now.track?.id, saved = episode.id in saved,
+                                    onMore = { shell.sheet = Sheet.TrackMenu(episode) }) {
+                                    shell.graph.prefs.addSearch(r.query)
+                                    shell.player.play(listOf(episode))
+                                }
+                            }
+                        }
+                    }
                 }
                 4 -> when {
                     session == null -> item { Notice("Find your friends", "Sign in to look people up and follow their playlists.", action = "Sign in") { shell.go(AuthRoute()) } }
@@ -251,7 +298,7 @@ private fun Results(r: SearchResults, padding: PaddingValues) {
                 else if (none && r.failed.isEmpty()) item { Notice("No matches for “${r.query}”", "Check the spelling, or try fewer words.") }
                 if (r.failed.isNotEmpty()) item("failed") {
                     Row(Modifier.fillMaxWidth().padding(start = Gutter, end = 8.dp, top = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (r.pending == 0 && r.empty) "Couldn't reach any music sources. Songs you've saved still play." else "${r.failed.joinToString(" and ")} didn't respond", Modifier.weight(1f), Ink.Soft, style = Type.Small)
+                        Text(if (r.pending == 0 && r.empty) "Couldn't reach YouTube Music. Songs you've saved still play." else "${r.failed.joinToString(" and ")} didn't respond", Modifier.weight(1f), Ink.Soft, style = Type.Small)
                         Text("Try again", Modifier.clickable { val q = shell.query; shell.results = null; shell.act { shell.catalog.search(q.trim()).collect { if (shell.query == q) shell.results = it } } }.padding(12.dp), style = Type.Button)
                     }
                 }
@@ -261,7 +308,7 @@ private fun Results(r: SearchResults, padding: PaddingValues) {
     }
 }
 
-/** Audius's own genre keys, written the way people say them. */
+/** Genre labels, written the way people say them. */
 fun genreName(key: String) = when (key) { "Hip-Hop/Rap" -> "Hip-Hop"; "R&B/Soul" -> "R&B and soul"; else -> key }
 
 fun sourceLabel(id: String) = app.stratos.data.sourceName(id)

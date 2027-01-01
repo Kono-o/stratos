@@ -6,17 +6,19 @@ import app.stratos.data.ContentRange
 import app.stratos.data.Release
 import app.stratos.data.parseContentRange
 import app.stratos.data.Track
-import app.stratos.source.Archive
+import app.stratos.source.Hints
 import app.stratos.source.Lrc
 import app.stratos.source.LyricsSource
 import app.stratos.source.Match
 import app.stratos.source.MetaCandidate
 import app.stratos.source.YouTube
+import app.stratos.source.iTunesTerms
 import app.stratos.source.mergeMetadata
+import app.stratos.source.musicBrainzQueries
 import app.stratos.source.parseITunes
 import app.stratos.source.parseMusicBrainzRecording
 import app.stratos.source.parseMusicBrainzSearchRow
-import app.stratos.source.isOpenLicence
+import app.stratos.source.parseReleaseLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -43,32 +45,8 @@ class SourceTest {
         assertEquals("Song (Someone Remix)", LyricsSource.cleanTitle("Song (Someone Remix) [Free Download]"))
     }
 
-    @Test fun `only open licences allow keeping a copy`() {
-        assertTrue(isOpenLicence("http://creativecommons.org/licenses/by-nc-sa/3.0/"))
-        assertTrue(isOpenLicence("https://creativecommons.org/publicdomain/zero/1.0/"))
-        assertFalse(isOpenLicence("All rights reserved"))
-        assertFalse(isOpenLicence("https://evil.example/creativecommons.org/licenses/by/4.0/"))
-        assertFalse(isOpenLicence(null))
-    }
 
-    @Test fun `an archive item becomes one track per recording, in order`() {
-        val (album, tracks) = Archive.parse("x", AppJson.parseToJsonElement("""{"metadata":{"title":"LP","creator":["A","B"],"licenseurl":"http://creativecommons.org/licenses/by/3.0/","date":"2009-04-01"},
-            "files":[{"name":"02 b.mp3","format":"VBR MP3","title":"Second","track":"2","length":"3:34"},
-                     {"name":"01 a.flac","format":"Flac","title":"First"},
-                     {"name":"01 a_64kb.mp3","format":"64Kbps MP3","original":"01 a.flac","track":"1"},
-                     {"name":"01 a.ogg","format":"Ogg Vorbis","original":"01 a.flac","track":"1/2","title":"First"},
-                     {"name":"01 a.mp3","format":"VBR MP3","original":"01 a.flac","track":"1/2","title":"First","length":"214.6"},
-                     {"name":"cover.jpg","format":"JPEG"}]}"""))
-        assertEquals("A", album.artist)
-        assertEquals("2009", album.year)
-        assertEquals(listOf("First", "Second"), tracks.map { it.title })
-        assertEquals("ia:x/01 a.mp3", tracks[0].id)
-        assertEquals(listOf(214_600L, 214_000L), tracks.map { it.durationMs })
-        assertTrue(tracks.all { it.canSave })
-    }
 
-    @Test fun `odd file names still make a valid address`() =
-        assertEquals("https://archive.org/download/x/a%20%23%201.mp3", Archive.streamUrl("x/a # 1.mp3"))
 
     @Test fun `only a higher version counts as an update`() {
         for ((a, b) in listOf("0.0.2" to "0.0.1", "0.0.10" to "0.0.9", "0.1" to "0.0.9", "1.0.0" to "0.9.9")) {
@@ -76,6 +54,8 @@ class SourceTest {
         }
         assertFalse(Release.isNewer("0.0.1", "0.0.1"))
         assertFalse(Release.isNewer("0.1", "0.1.0"))
+        assertFalse(Release.isNewer("9.0.0-beta", "0.1.0"))
+        assertFalse(Release.isNewer("9.bad.0", "0.1.0"))
     }
 
     @Test fun `a release is read from GitHub without its markup`() {
@@ -196,6 +176,7 @@ class SourceTest {
             }}
         ]}}}""")
         val tracks = YouTube.parseAlbumTracks(root, album)
+        assertTrue(tracks.all { it.albumSlot == null })
         assertEquals(listOf("yt:IluRBvnYMoY", "yt:ajGKWk0auOc"), tracks.map { it.id })
         val first = tracks[0]
         assertEquals("Give Life Back to Music", first.title)
@@ -206,9 +187,11 @@ class SourceTest {
         assertEquals("https://art", first.art)
         assertEquals("https://www.youtube.com/watch?v=IluRBvnYMoY", first.page)
         assertTrue(first.canSave)
+        assertEquals(1, first.trackNumber)
         val second = tracks[1]
         assertEquals("Daft Punk", second.artist)
         assertEquals(322_000L, second.durationMs)
+        assertEquals(2, second.trackNumber)
     }
 
     @Test fun `youtube playlist pages become a playable album`() {
@@ -245,23 +228,6 @@ class SourceTest {
         assertEquals("YouTube playlist", YouTube.parsePlaylist(owned, emptyList(), "PL1234567890").first.title)
     }
 
-    @Test fun `live music archive concerts are ordered by disc and track`() {
-        val (album, tracks) = Archive.parse("show2006-06-16", AppJson.parseToJsonElement("""{"metadata":{"title":"A Live at the Club on 2006-06-16","creator":"A","date":"2006-06-16","mediatype":"etree"},
-            "files":[
-              {"name":"show2006-06-16d1t10.flac","format":"Flac","title":"Ten"},
-              {"name":"show2006-06-16d1t10.mp3","format":"VBR MP3","title":"Ten","length":"03:16"},
-              {"name":"show2006-06-16d1t02.ogg","format":"Ogg Vorbis","title":"Two"},
-              {"name":"show2006-06-16d1t02.mp3","format":"VBR MP3","title":"Two","length":"214.6"},
-              {"name":"show2006-06-16d2t01.mp3","format":"VBR MP3","title":"Encore","length":"5:00"},
-              {"name":"show2006-06-16d1t01.mp3","format":"VBR MP3","title":"One","length":"1:00"},
-              {"name":"show2006-06-16t03.mp3","format":"VBR MP3","title":"Odd","length":"2:00"}
-            ]}"""))
-        assertEquals("2006", album.year)
-        assertFalse(tracks.any { it.canSave })
-        assertEquals(listOf("One", "Two", "Odd", "Ten", "Encore"), tracks.map { it.title })
-        assertEquals(listOf(60_000L, 214_600L, 120_000L, 196_000L, 300_000L), tracks.map { it.durationMs })
-        assertEquals("ia:show2006-06-16/show2006-06-16d1t02.mp3", tracks[1].id)
-    }
 
     @Test fun `youtube links give up their video id`() {
         for (link in listOf(
@@ -338,6 +304,14 @@ class SourceTest {
         assertEquals("The Weeknd", YouTube.artistName("The Weeknd - Topic"))
         assertEquals("Someone Else - Song", YouTube.cleanTitle("Someone Else - Song (Lyrics)", "Lyric channel"))
         assertEquals("(Official Video)", YouTube.cleanTitle("(Official Video)", "Channel"))
+        // The artist before the dash is recognised through VEVO and Topic channel names.
+        assertEquals("Instant Crush", YouTube.cleanTitle("Daft Punk - Instant Crush (Official Video)", "DaftPunkVEVO"))
+        assertEquals("Instant Crush", YouTube.cleanTitle("Daft Punk - Instant Crush", "Daft Punk - Topic"))
+        assertEquals("Blinding Lights", YouTube.cleanTitle("Blinding Lights (Music Video)", "The Weeknd"))
+        assertEquals("Song", YouTube.cleanTitle("Song (Lyric Video)", "Artist"))
+        assertEquals("Song", YouTube.cleanTitle("Song (Remastered 2011)", "Artist"))
+        assertEquals("Song", YouTube.cleanTitle("Song - Lyric Video", "Artist"))
+        assertEquals("DaftPunk", YouTube.artistName("DaftPunkVEVO"))
     }
 
     @Test fun `youtube lengths are read in every style`() {
@@ -405,7 +379,7 @@ class SourceTest {
     // ---- Song details ----
 
     private val itunesJson = AppJson.parseToJsonElement("""{"resultCount":1,"results":[
-        {"wrapperType":"track","kind":"song","trackName":"Instant Crush","artistName":"Daft Punk & Julian Casablancas","collectionName":"Random Access Memories","collectionArtistName":"Daft Punk","trackTimeMillis":337560,"releaseDate":"2013-05-17T07:00:00Z","primaryGenreName":"Electronic","trackExplicitness":"notExplicit","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/x/100x100bb.jpg","trackNumber":8,"discNumber":1},
+        {"wrapperType":"track","kind":"song","trackName":"Instant Crush","artistName":"Daft Punk & Julian Casablancas","collectionName":"Random Access Memories","collectionArtistName":"Daft Punk","trackTimeMillis":337560,"releaseDate":"2013-05-17T07:00:00Z","primaryGenreName":"Electronic","trackExplicitness":"notExplicit","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/x/100x100bb.jpg","trackNumber":8,"discNumber":1,"trackCount":13,"discCount":1},
         {"wrapperType":"collection","collectionName":"Not a song"}]}""")
 
     private val brainzJson = AppJson.parseToJsonElement("""{
@@ -438,6 +412,8 @@ class SourceTest {
         assertEquals(false, c.explicit)
         assertEquals("https://is1-ssl.mzstatic.com/image/thumb/x/600x600bb.jpg", c.art)
         assertEquals(8, c.trackNumber)
+        assertEquals(13, c.trackCount)
+        assertEquals(1, c.discCount)
     }
 
     @Test fun `musicbrainz search rows carry the release to look up`() {
@@ -526,6 +502,8 @@ class SourceTest {
         // A different song is rejected even with the same artist and length.
         val wrong = Match.score("One More Time", "Daft Punk", 337_560, studio)
         assertTrue("wrong scored $wrong", wrong < Match.MIN)
+        val vevo = Match.score("Instant Crush", "DaftPunkVEVO", 337_560, studio)
+        assertTrue("vevo scored $vevo", vevo >= 90)
         assertEquals(setOf("remix"), Match.versions("Song (Someone Remix)"))
         assertEquals("song", Match.core("Song (Someone Remix)"))
         assertEquals("song", Match.core("Song (Official Video) [HD]"))
@@ -561,6 +539,83 @@ class SourceTest {
         assertEquals("Song", LyricsSource.cleanTitle("Song (feat. Guest)"))
         assertEquals("Song", LyricsSource.cleanTitle("Song - Official Video"))
         assertEquals("Song (Someone Remix)", LyricsSource.cleanTitle("Song (Someone Remix)"))
+        assertEquals("Song", LyricsSource.cleanTitle("Song (Music Video)"))
+        assertEquals("Song", LyricsSource.cleanTitle("Song (Remastered 2011)"))
+        assertEquals("Song", LyricsSource.cleanTitle("Song - Lyric Video"))
+    }
+
+    @Test fun `lookup hints clean youtube channel names and build searches`() {
+        val vevo = Hints.of(Track("yt:a", "Instant Crush", "DaftPunkVEVO"))
+        assertEquals("Instant Crush", vevo.title)
+        assertEquals("Daft Punk", vevo.artist)
+        assertEquals(listOf("Daft Punk", "DaftPunk"), vevo.searchArtists)
+        assertEquals("recording:\"Instant Crush\" AND (artist:\"Daft Punk\" OR artist:\"DaftPunk\")", musicBrainzQueries(vevo).first())
+        assertEquals("Instant Crush Daft Punk", iTunesTerms(vevo).first())
+
+        // "Artist - Song" uploads keep the artist written in the title, even when the channel is VEVO.
+        val dashed = Hints.of(Track("yt:b", "Daft Punk - Instant Crush (Official Video)", "DaftPunkVEVO"))
+        assertEquals("Instant Crush", dashed.title)
+        assertEquals("Daft Punk", dashed.artist)
+        assertEquals("Daft Punk", dashed.searchArtists.first())
+
+        // A bare YouTube channel still gets an artist from the title.
+        val unknown = Hints.of(Track("yt:c", "Daft Punk - Instant Crush", "YouTube"))
+        assertEquals("Instant Crush", unknown.title)
+        assertEquals("Daft Punk", unknown.artist)
+
+        // A dash inside a real song title is not mistaken for an artist.
+        val subtitle = Hints.of(Track("yt:d", "Song - Part 2", "The Band"))
+        assertEquals("Song - Part 2", subtitle.title)
+        assertEquals("The Band", subtitle.artist)
+
+        // With one artist the query needs no parentheses.
+        val single = Hints("Song", "The Band", null, 0, listOf("The Band"))
+        assertEquals("recording:\"Song\" AND artist:\"The Band\"", musicBrainzQueries(single).first())
+    }
+
+    @Test fun `musicbrainz media gives the disc and track position and labels come from release`() {
+        val json = AppJson.parseToJsonElement("""{
+            "id":"rec","title":"Instant Crush","length":337560,
+            "artist-credit":[{"name":"Daft Punk"}],
+            "releases":[{"id":"rel","title":"Random Access Memories","status":"Official","date":"2013-05-17",
+              "release-group":{"primary-type":"Album","first-release-date":"2013-05-17"},
+              "media":[
+                {"position":1,"track-count":13,"tracks":[{"number":"8","title":"Instant Crush","length":337560}]},
+                {"position":2,"track-count":4,"tracks":[{"number":"2","title":"Bonus"}]}
+              ]}]}""")
+        val c = parseMusicBrainzRecording(json)!!
+        assertEquals(8, c.trackNumber)
+        assertEquals(1, c.discNumber)
+        assertEquals(13, c.trackCount)
+        assertEquals(2, c.discCount)
+        assertNull(c.label)
+        assertEquals("Columbia", parseReleaseLabel(AppJson.parseToJsonElement("""{"label-info":[{"label":{"name":"Columbia"}},{"label":{"name":"Columbia"}}]}""")))
+        assertNull(parseReleaseLabel(AppJson.parseToJsonElement("""{"label-info":[]}""")))
+    }
+
+    @Test fun `merging keeps native genres source names and the original release era`() {
+        val track = Track(
+            "yt:z", "Daft Punk - Instant Crush", "DaftPunkVEVO",
+            genres = listOf("French House"), releaseDate = "2023", metadataSource = "YouTube Music", durationMs = 337_560,
+        )
+        val brainz = parseMusicBrainzRecording(brainzJson, track.album)
+        val itunes = parseITunes(itunesJson).first()
+        val merged = mergeMetadata(track, brainz, itunes)
+        assertEquals("Instant Crush", merged.title)
+        assertEquals(listOf("French House", "Electronic"), merged.genres)
+        assertEquals("French House", merged.genre)
+        assertEquals("YouTube Music, MusicBrainz, iTunes", merged.metadataSource)
+        assertEquals("2013-05-17", merged.releaseDate)
+        assertEquals(13, merged.trackCount)
+        assertEquals(1, merged.discCount)
+
+        // A year-only MusicBrainz date from 1997 beats a remaster album's 2023 date.
+        val old = MetaCandidate("Song", "The Band", releaseDate = "1997", source = "MusicBrainz")
+        val remaster = MetaCandidate("Song", "The Band", releaseDate = "2023-05-12", releaseType = "Album", source = "iTunes")
+        assertEquals("1997", mergeMetadata(Track("yt:r", "Song", "The Band", releaseDate = "2023"), old, remaster).releaseDate)
+        // The most precise date wins within the same year.
+        val dated = mergeMetadata(Track("yt:d", "Song", "The Band", releaseDate = "1997"), old, remaster.copy(releaseDate = "1997-08-01"))
+        assertEquals("1997-08-01", dated.releaseDate)
     }
 }
 

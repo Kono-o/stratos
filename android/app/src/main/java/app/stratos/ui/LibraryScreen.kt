@@ -17,6 +17,12 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import app.stratos.data.OfflineFilter
+import app.stratos.data.offlineSongs
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -39,7 +45,12 @@ fun LibraryScreen(padding: PaddingValues) {
     val downloads = library.keep("downloads") { library.downloads }.watch(null).orEmpty()
     val downloaded = library.keep("downloadedTracks") { library.downloadedTracks }.watch(null).orEmpty()
     val now = shell.player.now.watch(shell.player.now.value)
-    val states = downloads.associateBy { it.trackId }
+    val states = remember(downloads) { downloads.associateBy { it.trackId } }
+    var query by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf(OfflineFilter.ALL) }
+    val visible = remember(downloaded, states, filter, query, shell.libraryTab) {
+        if (shell.libraryTab == 4) offlineSongs(downloaded, states, filter, query) else emptyList()
+    }
 
     Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
         PageTitle("Library") {
@@ -82,11 +93,26 @@ fun LibraryScreen(padding: PaddingValues) {
                 }
                 4 -> {
                     item("storage") { Panel(Modifier.padding(bottom = 8.dp)) { Storage(downloads.filter { it.state == "done" }.sumOf { it.bytes }) } }
-                    if (downloaded.isEmpty()) item { Notice("Nothing saved yet", "Save songs that allow it, or import your own files. They play with no connection and the screen off.", action = "Import files") { shell.importFiles() } }
+                    item { SettingRow("Import audio files", "Select one or more songs") { shell.importFiles() } }
+                    if (downloaded.isEmpty()) item { Notice("Nothing saved yet", "Save a song from YouTube Music to listen offline.") }
                     else {
-                        val ready = downloaded.filter { states[it.id]?.state == "done" }
-                        if (ready.isNotEmpty()) item("play") { PlayBar(ready, count(ready.size, "song")) }
-                        songs(downloaded, now.track?.id, states, shell, ready)
+                        item("find") {
+                            Field(query, { query = it }, "Search offline music", Modifier.padding(horizontal = Gutter))
+                            Tabs(listOf("All", "Ready", "Imported", "Pending", "Failed"), filter.ordinal, Modifier.padding(vertical = 10.dp)) {
+                                filter = OfflineFilter.entries[it]
+                            }
+                        }
+                        val ready = visible.filter { states[it.id]?.state == "done" }
+                        if (ready.isNotEmpty()) item("play") { PlayBar(ready, count(ready.size, "song"), offline = true) }
+                        if (visible.isEmpty()) item { Notice("No matches", "Try another search or filter.", action = "Show all") {
+                            query = ""; filter = OfflineFilter.ALL
+                        } }
+                        if (filter == OfflineFilter.FAILED && visible.any { !it.isLocal }) item {
+                            SettingRow("Retry failed downloads", "Retry the songs shown here", icon = R.drawable.ic_download) {
+                                shell.save(visible.filterNot { it.isLocal })
+                            }
+                        }
+                        songs(visible, now.track?.id, states, shell, ready, offline = true)
                     }
                 }
             }
@@ -104,7 +130,7 @@ private fun <T> LazyListScope.grid(list: List<T>, cell: @Composable (T, Modifier
     }
 }
 
-fun LazyListScope.songs(list: List<Track>, playing: String?, states: Map<String, DownloadRow>, shell: Shell, queue: List<Track> = list) =
+fun LazyListScope.songs(list: List<Track>, playing: String?, states: Map<String, DownloadRow>, shell: Shell, queue: List<Track> = list, offline: Boolean = false) =
     items(list.size, { "${list[it].id} $it" }) { i ->
         val track = list[i]
         val state = states[track.id]
@@ -121,19 +147,24 @@ fun LazyListScope.songs(list: List<Track>, playing: String?, states: Map<String,
             },
             onMore = { shell.sheet = Sheet.TrackMenu(track) },
         ) {
-            if (state?.state == "failed") shell.save(listOf(track))
-            else shell.player.play(queue, queue.indexOf(track).coerceAtLeast(0))
+            if (state?.state == "failed" && track.isLocal) shell.importFiles()
+            else if (state?.state == "failed") shell.save(listOf(track))
+            else if (offline && state?.state != "done") shell.graph.say("This song is still downloading")
+            else {
+                val start = if (queue === list) i else queue.indexOfFirst { it.id == track.id }
+                if (start >= 0) shell.player.play(queue, start, offline = offline)
+            }
         }
     }
 
 @Composable
-fun PlayBar(tracks: List<Track>, detail: String) {
+fun PlayBar(tracks: List<Track>, detail: String, offline: Boolean = false) {
     val shell = LocalShell.current
     Row(Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(detail, Modifier.weight(1f), Ink.Soft, style = Type.Small)
-        IconKey(R.drawable.ic_shuffle, "Shuffle", size = 50.dp) { shell.player.play(tracks, shuffle = true) }
+        IconKey(R.drawable.ic_shuffle, "Shuffle", size = 50.dp) { shell.player.play(tracks, shuffle = true, offline = offline) }
         Spacer(Modifier.width(8.dp))
-        Action("Play", icon = R.drawable.ic_play_arrow) { shell.player.play(tracks) }
+        Action("Play", icon = R.drawable.ic_play_arrow) { shell.player.play(tracks, offline = offline) }
     }
 }
 

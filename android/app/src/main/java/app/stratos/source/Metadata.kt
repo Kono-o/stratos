@@ -40,6 +40,8 @@ data class MetaCandidate(
     val releaseMbid: String? = null,
     val trackNumber: Int? = null,
     val discNumber: Int? = null,
+    val trackCount: Int? = null,
+    val discCount: Int? = null,
     val source: String,
 )
 
@@ -62,6 +64,16 @@ object Match {
     private val SPACE = Regex("""\s+""")
     private val MARKS = Regex("""\p{M}+""")
     private val CHANNEL = Regex("""(?i)\b(vevo|official|topic)\b""")
+    private val VEVO = Regex("""(?i)\s*vevo$""")
+    private val OFFICIAL_SUFFIX = Regex("""(?i)\s+official$""")
+    private val CAMEL = Regex("""(?<=[a-z0-9])(?=[A-Z])""")
+
+    /** A channel name with YouTube's auto-generated suffixes removed: "DaftPunkVEVO" becomes "DaftPunk". */
+    fun cleanChannel(raw: String): String = raw.trim().removeSuffix(" - Topic").trim()
+        .replace(VEVO, "").replace(OFFICIAL_SUFFIX, "").trim()
+
+    /** "DaftPunk" as "Daft Punk", for search boxes that split words. Names already spaced are untouched. */
+    fun spacedName(raw: String): String = raw.replace(CAMEL, " ").replace(SPACE, " ").trim()
 
     private val VERSIONS = listOf(
         "live" to Regex("""\blive\b"""),
@@ -150,13 +162,13 @@ object Match {
         return best
     }
 
-    private fun artistWords(s: String): List<String> = fold(CHANNEL.replace(s, " ")).split(' ')
+    private fun artistWords(s: String): List<String> = fold(CHANNEL.replace(spacedName(cleanChannel(s)), " ")).split(' ')
         .filter { it.length > 1 || it == "x" }.distinct()
 
     /** How alike two artist credits are. A featured artist is a partial match, not a wrong one. */
     fun artistSim(a: String, b: String): Double {
-        val fa = fold(CHANNEL.replace(a.removeSuffix(" - Topic"), " "))
-        val fb = fold(CHANNEL.replace(b.removeSuffix(" - Topic"), " "))
+        val fa = fold(CHANNEL.replace(cleanChannel(a), " "))
+        val fb = fold(CHANNEL.replace(cleanChannel(b), " "))
         if (fa.isBlank() || fb.isBlank()) return 0.0
         if (fa == fb) return 1.0
         val wa = artistWords(a); val wb = artistWords(b)
@@ -249,6 +261,8 @@ fun parseITunes(root: JsonElement): List<MetaCandidate> = root["results"].items.
         explicit = explicit,
         trackNumber = row["trackNumber"].number?.toInt()?.takeIf { it > 0 },
         discNumber = row["discNumber"].number?.toInt()?.takeIf { it > 0 },
+        trackCount = row["trackCount"].number?.toInt()?.takeIf { it > 0 },
+        discCount = row["discCount"].number?.toInt()?.takeIf { it > 0 },
         source = "iTunes",
     )
 }
@@ -314,6 +328,12 @@ private fun parseCredits(root: JsonElement): List<String> {
     return found.take(16)
 }
 
+/** Label names from a MusicBrainz release response. */
+fun parseReleaseLabel(root: JsonElement): String? = labelsIn(root)
+
+private fun labelsIn(release: JsonElement?): String? = release?.get("label-info").items
+    .mapNotNull { it["label"]?.get("name").text }.distinct().joinToString(", ").ifBlank { null }
+
 /** One recording row from a MusicBrainz search response. */
 fun parseMusicBrainzSearchRow(row: JsonElement): MetaCandidate? {
     val title = row["title"].text ?: return null
@@ -338,14 +358,17 @@ fun parseMusicBrainzRecording(root: JsonElement, preferredAlbum: String? = null)
     val releases = root["releases"].items
     val release = chooseRelease(releases, preferredAlbum)
     val releaseArtist = joinCredit(release?.get("artist-credit"))
-    val chosenDisc = release?.get("media").items.firstOrNull { medium ->
-        medium["track"].items.any { it["number"].text?.toIntOrNull() != null } || medium["tracks"].items.isNotEmpty()
+    val discs = release?.get("media").items.orEmpty()
+    // A recording lookup lists the matching track under "tracks"; a release lookup uses "track".
+    val chosenDisc = discs.firstOrNull { medium ->
+        medium["tracks"].items.isNotEmpty() || medium["track"].items.any { it["number"].text?.toIntOrNull() != null }
     }
-    val track = chosenDisc?.let { it["track"].items.firstOrNull() ?: it["tracks"].items.firstOrNull() }
+    val track = chosenDisc?.let { it["tracks"].items.firstOrNull() ?: it["track"].items.firstOrNull() }
     val trackNo = track?.get("number").text?.substringBefore('/')?.trim()?.toIntOrNull()
     val discNo = chosenDisc?.get("position").number?.toInt()
-    val label = release?.get("label-info").items
-        .mapNotNull { it["label"]?.get("name").text }.distinct().joinToString(", ").ifBlank { null }
+    val trackCount = chosenDisc?.get("track-count").number?.toInt()?.takeIf { it > 0 }
+    val discCount = discs.size.takeIf { it > 0 }
+    val label = labelsIn(release)
     val genres = root["genres"].items.sortedByDescending { it["count"].number ?: 0.0 }.mapNotNull { it["name"].text }
     val tags = root["tags"].items.filter { (it["count"].number ?: 0.0) > 0 }.sortedByDescending { it["count"].number ?: 0.0 }.mapNotNull { it["name"].text }
     return MetaCandidate(
@@ -366,6 +389,8 @@ fun parseMusicBrainzRecording(root: JsonElement, preferredAlbum: String? = null)
         releaseMbid = release?.get("id").text,
         trackNumber = trackNo?.takeIf { it > 0 },
         discNumber = discNo?.takeIf { it > 0 },
+        trackCount = trackCount,
+        discCount = discCount,
         source = "MusicBrainz",
     )
 }
@@ -380,11 +405,23 @@ private fun datePrecision(date: String?): Int = when {
     else -> 0
 }
 
-/** A full date is better than a year, and a database date is better than nothing. */
-private fun betterDate(existing: String?, vararg options: String?): String? {
-    var best = existing
-    for (option in options) if (datePrecision(option) > datePrecision(best)) best = option
-    return best
+private fun dateYear(date: String?): Int? = date?.trim()?.take(4)?.toIntOrNull()?.takeIf { it in 1000..2999 }
+
+/**
+ * The original release year wins, so a remaster's album date doesn't move a song to a later decade.
+ * Among dates from the earliest year the most precise one does; a tie goes to MusicBrainz, then to
+ * what the track already knew, then to iTunes.
+ */
+private fun betterDate(existing: String?, brainz: String?, itunes: String?): String? {
+    val all = listOfNotNull(
+        brainz?.takeIf { datePrecision(it) > 0 }?.let { it to 2 },
+        existing?.takeIf { datePrecision(it) > 0 }?.let { it to 1 },
+        itunes?.takeIf { datePrecision(it) > 0 }?.let { it to 0 },
+    )
+    if (all.isEmpty()) return existing
+    val earliest = all.mapNotNull { dateYear(it.first) }.minOrNull()
+    val pool = if (earliest == null) all else all.filter { dateYear(it.first) == earliest }
+    return pool.maxWithOrNull(compareBy<Pair<String, Int>> { datePrecision(it.first) }.thenBy { it.second })?.first ?: existing
 }
 
 fun isUploadThumbnail(art: String?): Boolean = art != null && Regex("""^https?://([a-z0-9-]+\.)*(ytimg\.com)/""").containsMatchIn(art)
@@ -393,9 +430,9 @@ fun isUploadThumbnail(art: String?): Boolean = art != null && Regex("""^https?:/
 fun mergeMetadata(track: Track, brainz: MetaCandidate?, itunes: MetaCandidate?): Track {
     if (brainz == null && itunes == null) return track
     val primary = brainz ?: itunes!!
-    val secondary = if (brainz != null) itunes else null
     fun pick(a: String?, b: String?): String? = a?.takeIf { it.isNotBlank() } ?: b?.takeIf { it.isNotBlank() }
-    val combinedGenres = (brainz?.genres.orEmpty() + itunes?.genres.orEmpty())
+    // Keep what the source already knew (Audius genres, local tags) at the front, then the databases.
+    val combinedGenres = (track.genres + listOfNotNull(track.genre) + brainz?.genres.orEmpty() + itunes?.genres.orEmpty())
         .map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }.take(6)
     val genreWords = combinedGenres.map { it.lowercase() }.toSet()
     val combinedTags = (track.tags + brainz?.tags.orEmpty())
@@ -403,7 +440,7 @@ fun mergeMetadata(track: Track, brainz: MetaCandidate?, itunes: MetaCandidate?):
     val genre = pick(track.genre, combinedGenres.firstOrNull())
     val artist = pick(brainz?.artist?.takeIf { !Match.isUnknownArtist(it) }, itunes?.artist?.takeIf { !Match.isUnknownArtist(it) }) ?: track.artist
     val album = pick(track.album, pick(brainz?.album, itunes?.album))
-    val albumArtist = pick(track.albumArtist, pick(brainz?.albumArtist, itunes?.albumArtist)) ?: albumArtistFor(album, artist, itunes)
+    val albumArtist = pick(track.albumArtist, pick(brainz?.albumArtist, itunes?.albumArtist)) ?: albumArtistFor(itunes)
     val art = when {
         track.art != null && !isUploadThumbnail(track.art) -> track.art
         itunes?.art != null -> itunes.art
@@ -411,8 +448,15 @@ fun mergeMetadata(track: Track, brainz: MetaCandidate?, itunes: MetaCandidate?):
         else -> track.art
     }
     val credits = (track.credits + brainz?.credits.orEmpty()).distinctBy { it.lowercase() }.take(16)
-    val sources = listOfNotNull(brainz?.source, itunes?.source).distinct()
+    val sources = buildList {
+        track.metadataSource?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.let(::addAll)
+        brainz?.source?.let(::add)
+        itunes?.source?.let(::add)
+    }.distinct()
+    // YouTube upload titles can still carry the artist's name; the databases know the song's own title.
+    val title = if (track.id.startsWith("yt:")) pick(brainz?.title, itunes?.title) ?: track.title else track.title
     return track.copy(
+        title = title,
         artist = artist,
         albumArtist = albumArtist?.takeIf { !it.equals(artist, ignoreCase = true) || track.albumArtist != null },
         album = album,
@@ -432,32 +476,106 @@ fun mergeMetadata(track: Track, brainz: MetaCandidate?, itunes: MetaCandidate?):
         releaseMbid = pick(track.releaseMbid, brainz?.releaseMbid),
         trackNumber = track.trackNumber ?: brainz?.trackNumber ?: itunes?.trackNumber,
         discNumber = track.discNumber ?: brainz?.discNumber ?: itunes?.discNumber,
-        metadataSource = (sources.ifEmpty { listOfNotNull(track.metadataSource) }).joinToString(", "),
+        trackCount = track.trackCount ?: brainz?.trackCount ?: itunes?.trackCount,
+        discCount = track.discCount ?: brainz?.discCount ?: itunes?.discCount,
+        metadataSource = sources.ifEmpty { listOfNotNull(track.metadataSource) }.joinToString(", "),
         enrichedAt = System.currentTimeMillis(),
     )
 }
 
-private fun albumArtistFor(album: String?, artist: String, itunes: MetaCandidate?): String? {
-    // iTunes has no separate album-artist field for most songs; its artist name only stands in when it matches the album.
+private fun albumArtistFor(itunes: MetaCandidate?): String? {
+    // iTunes has no separate album-artist field for most songs; its compilation artist stands in when set.
     val collectionArtist = itunes?.albumArtist
     return if (collectionArtist != null && !Match.isUnknownArtist(collectionArtist)) collectionArtist else null
 }
 
 // ---------- Lookup ----------
 
-data class Hints(val title: String, val artist: String, val album: String?, val durationMs: Long) {
+data class Hints(
+    val title: String,
+    val artist: String,
+    val album: String?,
+    val durationMs: Long,
+    /** Artist names to search with, most likely first. */
+    val searchArtists: List<String> = emptyList(),
+) {
     companion object {
-        private val DASH = Regex("""^(.{2,60}?)\s[-–—]\s(.+)$""")
+        private val DASH = Regex("""^(.{2,60}?)\s*[-–—]\s+(.+)$""")
+
         fun of(track: Track): Hints {
-            val cleaned = LyricsSource.cleanTitle(track.title)
-            val artist = track.artist.trim().removeSuffix(" - Topic").trim()
-            val dash = DASH.find(cleaned)
-            if (dash != null && (artist.isEmpty() || artist.equals("YouTube", true) || artist.equals("Unknown artist", true))) {
-                return Hints(dash.groupValues[2].trim(), dash.groupValues[1].trim(), track.album, track.durationMs)
+            val cleaned = LyricsSource.cleanTitle(track.title).trim()
+            val channelRaw = track.artist.trim()
+            val channel = Match.cleanChannel(channelRaw)
+            val unknown = channel.isBlank() || Match.isUnknownArtist(channel)
+            val channelName = if (unknown) channelRaw else Match.spacedName(channel)
+            var title = cleaned
+            var artist = channelName
+            var titleArtist: String? = null
+            DASH.find(cleaned)?.let { dash ->
+                val head = dash.groupValues[1].trim()
+                val tail = dash.groupValues[2].trim()
+                if (tail.isNotBlank()) {
+                    if (unknown) {
+                        // "Artist - Song" from a channel simply called YouTube: the title knows better.
+                        title = tail; artist = head; titleArtist = head
+                    } else if (Match.artistSim(head, channelRaw) >= 0.86 && Match.versions(head).isEmpty()) {
+                        // The channel is "DaftPunkVEVO" while the title spells the artist out.
+                        title = tail; artist = head; titleArtist = head
+                    }
+                }
             }
-            return Hints(cleaned, artist, track.album, track.durationMs)
+            val names = linkedSetOf<String>()
+            fun offer(name: String?) {
+                val value = name?.trim()?.takeIf { it.isNotBlank() && !Match.isUnknownArtist(it) } ?: return
+                val spaced = Match.spacedName(value)
+                if (spaced.isNotBlank()) names += spaced
+                names += value
+            }
+            offer(titleArtist)
+            if (!unknown) offer(channel)
+            if (artist != channelName) offer(artist)
+            return Hints(title, artist, track.album, track.durationMs, names.toList())
         }
     }
+}
+
+private val DASH_SEPARATOR = Regex("""\s[-–—]\s""")
+
+/** Titles worth searching for: the cleaned title, and the song half of an "Artist - Song" upload. */
+fun queryTitles(title: String): List<String> {
+    val out = mutableListOf(title)
+    val dash = DASH_SEPARATOR.find(title)
+    if (dash != null) {
+        val tail = title.substring(dash.range.last + 1).trim()
+        if (tail.isNotBlank() && tail != title) out += tail
+    }
+    return out.distinct()
+}
+
+private fun quote(text: String) = "\"" + text.replace(Regex("""["\\]"""), " ").trim() + "\""
+
+/** MusicBrainz search queries. Several spellings of the artist ride in one Lucene clause. */
+fun musicBrainzQueries(hints: Hints): List<String> {
+    val out = mutableListOf<String>()
+    for (title in queryTitles(hints.title)) {
+        val artists = hints.searchArtists.map { it.trim() }.filter { it.isNotEmpty() }.take(3)
+        if (artists.isNotEmpty()) {
+            val clause = artists.joinToString(" OR ") { "artist:${quote(it)}" }
+            out += "recording:${quote(title)} AND " + if (artists.size == 1) clause else "($clause)"
+        }
+        out += "recording:${quote(title)}"
+    }
+    return out.distinct().take(4)
+}
+
+fun iTunesTerms(hints: Hints): List<String> {
+    val out = mutableListOf<String>()
+    val artists = hints.searchArtists.map { it.trim() }.filter { it.isNotEmpty() }.take(2)
+    for (title in queryTitles(hints.title)) {
+        for (artist in artists) out += "$title $artist"
+        out += title
+    }
+    return out.distinct().take(5)
 }
 
 /**
@@ -468,9 +586,34 @@ data class Hints(val title: String, val artist: String, val album: String?, val 
 class MetadataSource {
     private val throttle = Mutex()
     private var lastMusicBrainz = 0L
+    private val locks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+    private val recent = object : LinkedHashMap<String, Track>(32, .75f, true) {
+        override fun removeEldestEntry(e: Map.Entry<String, Track>) = size > 32
+    }
 
     suspend fun enrich(input: Track, force: Boolean = false): Track {
         if (!force && input.enrichedAt > 0L) return input
+        val lock = locks.computeIfAbsent(input.id) { Mutex() }
+        return lock.withLock {
+            if (!force) {
+                if (input.enrichedAt > 0L) return@withLock input
+                // A background lookup may have just finished for the same song.
+                synchronized(recent) { recent[input.id] }?.let { cached ->
+                    return@withLock cached.copy(
+                        album = cached.album ?: input.album,
+                        albumId = cached.albumId ?: input.albumId,
+                        page = cached.page ?: input.page,
+                        art = cached.art ?: input.art,
+                    )
+                }
+            }
+            val result = fetch(input)
+            synchronized(recent) { recent[input.id] = result }
+            result
+        }
+    }
+
+    private suspend fun fetch(input: Track): Track {
         val hints = Hints.of(input)
         val failures = mutableListOf<Throwable>()
         fun record(e: Throwable) { synchronized(failures) { failures += e } }
@@ -492,27 +635,9 @@ class MetadataSource {
         return if (merged.enrichedAt == 0L) merged.copy(enrichedAt = System.currentTimeMillis()) else merged
     }
 
-    /** Titles worth searching for: the cleaned title, and the song half of an "Artist - Song" upload. */
-    private fun queryTitles(title: String): List<String> {
-        val out = mutableListOf(title)
-        val dash = Regex("""\s[-–—]\s""").find(title)
-        if (dash != null) {
-            val tail = title.substring(dash.range.last + 1).trim()
-            if (tail.isNotBlank() && tail != title) out += tail
-        }
-        return out.distinct()
-    }
-
     private suspend fun lookupITunes(hints: Hints): List<Scored> {
         if (hints.title.isBlank()) return emptyList()
-        val knownArtist = hints.artist.takeIf { it.isNotBlank() && !Match.isUnknownArtist(it) }
-        val terms = buildList {
-            for (title in queryTitles(hints.title)) {
-                if (knownArtist != null) add(listOf(title, knownArtist).joinToString(" "))
-                add(title)
-            }
-        }.distinct().take(4)
-        for (term in terms) {
+        for (term in iTunesTerms(hints)) {
             val root = Http.json(url("https://itunes.apple.com/search", "term" to term, "media" to "music", "entity" to "song", "limit" to "20"))
             val hits = parseITunes(root).map { Scored(it, Match.score(hints.title, hints.artist, hints.durationMs, it)) }
                 .filter { it.score >= Match.MIN }.sortedByDescending { it.score }
@@ -522,9 +647,9 @@ class MetadataSource {
     }
 
     /** MusicBrainz asks for at most one request a second, and a short retry when it is busy. */
-    private suspend fun musicBrainz(url: okhttp3.HttpUrl): JsonElement {
+    private suspend fun musicBrainz(url: okhttp3.HttpUrl, attempts: Int = 4): JsonElement {
         var last: Throwable? = null
-        for (attempt in 0..3) {
+        for (attempt in 0 until attempts) {
             throttle.withLock {
                 val gap = 1_150 - (System.currentTimeMillis() - lastMusicBrainz)
                 if (gap > 0) delay(gap)
@@ -540,28 +665,31 @@ class MetadataSource {
             } catch (e: java.io.IOException) {
                 last = e
             }
-            if (attempt < 3) delay(900L * (attempt + 1))
+            if (attempt < attempts - 1) delay(900L * (attempt + 1))
         }
         throw last ?: HttpError(503, "MusicBrainz is busy")
     }
 
-    private fun quote(text: String) = "\"" + text.replace(Regex("""["\\]"""), " ").trim() + "\""
+    /** The label and catalogue info live on the release, so fetch them once when a match has no label yet. */
+    private suspend fun withLabel(candidate: MetaCandidate): MetaCandidate {
+        if (candidate.label != null || candidate.releaseMbid == null) return candidate
+        return try {
+            val root = musicBrainz(url("https://musicbrainz.org/ws/2/release/${candidate.releaseMbid}", "inc" to "labels", "fmt" to "json"), attempts = 1)
+            parseReleaseLabel(root)?.let { candidate.copy(label = it) } ?: candidate
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            candidate
+        }
+    }
 
     private suspend fun lookupMusicBrainz(hints: Hints): List<Scored> {
         if (hints.title.isBlank()) return emptyList()
-        val knownArtist = hints.artist.takeIf { it.isNotBlank() && !Match.isUnknownArtist(it) }
         val base = "https://musicbrainz.org/ws/2/recording"
-        suspend fun search(query: String): List<JsonElement> =
-            musicBrainz(url(base, "query" to query, "fmt" to "json", "limit" to "8"))["recordings"].items
-        val queries = buildList {
-            for (title in queryTitles(hints.title)) {
-                if (knownArtist != null) add("recording:${quote(title)} AND artist:${quote(knownArtist)}")
-                add("recording:${quote(title)}")
-            }
-        }.distinct().take(4)
+        val inc = "artist-credits+releases+release-groups+media+genres+tags+isrcs+artist-rels+recording-rels+work-rels+work-level-rels"
         val preferred = hints.album?.takeIf { it.isNotBlank() }
-        for (query in queries) {
-            val rows = search(query)
+        for (query in musicBrainzQueries(hints)) {
+            val rows = musicBrainz(url(base, "query" to query, "fmt" to "json", "limit" to "8"))["recordings"].items
             if (rows.isEmpty()) continue
             val ranked = rows.mapNotNull { row ->
                 val candidate = parseMusicBrainzSearchRow(row) ?: return@mapNotNull null
@@ -572,10 +700,13 @@ class MetadataSource {
                 val onAlbum = preferred != null && candidate.album != null && Match.titleSim(preferred, candidate.album) >= .88
                 Scored(candidate, baseScore + (if (candidate.releaseDate != null) 1.5 else 0.0) + (if (onAlbum) 4.0 else 0.0))
             }.sortedByDescending { it.score }.take(2)
+            if (ranked.isEmpty()) continue
+            var fallback: Scored? = null
             for (row in ranked) {
+                if (fallback == null) fallback = row
                 val id = row.candidate.mbid ?: continue
                 val detail = try {
-                    musicBrainz(url("$base/$id", "inc" to "artist-credits+releases+release-groups+genres+tags+isrcs+artist-rels+recording-rels+work-rels+work-level-rels", "fmt" to "json"))
+                    musicBrainz(url("$base/$id", "inc" to inc, "fmt" to "json"))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
@@ -584,10 +715,11 @@ class MetadataSource {
                 }
                 val candidate = parseMusicBrainzRecording(detail, hints.album) ?: continue
                 val score = Match.score(hints.title, hints.artist, hints.durationMs, candidate)
-                if (score >= Match.MIN) return listOf(Scored(candidate, score))
+                if (score >= Match.MIN) return listOf(Scored(withLabel(candidate), score))
             }
+            // The recording matched but its full details could not be fetched; keep the basics from the search.
+            if (fallback != null) return listOf(fallback)
         }
         return emptyList()
     }
-
 }

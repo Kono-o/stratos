@@ -32,12 +32,18 @@ import kotlinx.serialization.Serializable
 @Serializable object LibraryRoute
 @Serializable object ProfileRoute
 @Serializable object SettingsRoute
+@Serializable data class ShowRoute(val id:String,val name:String)
+@Serializable object ReleasesRoute
+@Serializable object RoomsRoute
 @Serializable object HistoryRoute
+@Serializable data class ListeningRoute(val discover: Boolean = false)
 @Serializable object LookRoute
 @Serializable object SoundRoute
 @Serializable object SourcesRoute
 @Serializable object StorageRoute
 @Serializable object AccountRoute
+@Serializable data object InboxRoute
+@Serializable data class ChatRoute(val handle: String)
 @Serializable data class AuthRoute(val create: Boolean = true)
 @Serializable data class AlbumRoute(val id: String)
 @Serializable data class ArtistRoute(val id: String)
@@ -56,12 +62,18 @@ val <T> Load<T>.value: T? get() = (this as? Load.Ready<T>)?.value
 
 sealed interface Sheet {
     /** [playlist] and [index] are set when the track was opened from a playlist the user can edit. */
-    data class TrackMenu(val track: Track, val playlist: String? = null, val index: Int = -1) : Sheet
+    data class TrackMenu(val track: Track, val playlist: String? = null, val index: Int = -1, val inheritedIn: String? = null) : Sheet
     /** Extra details for one song: genres, release date, credits, identifiers and lyrics. */
     data class Info(val track: Track) : Sheet
     data class AddTo(val tracks: List<Track>) : Sheet
     data class NewPlaylist(val tracks: List<Track> = emptyList()) : Sheet
+    data class CollectionOptions(val id: String) : Sheet
+    data class SmartPlaylist(val id: String) : Sheet
+    data class PlaylistLinks(val id: String) : Sheet
     data class EditPlaylist(val id: String) : Sheet
+    data class Send(val attachment: app.stratos.cloud.MusicRef?) : Sheet
+    data class LinkSongs(val track: Track) : Sheet
+    data class EditTags(val track: Track) : Sheet
     data object AddMusic : Sheet
     data class Link(val address: String = "") : Sheet
     data object Sleep : Sheet
@@ -74,6 +86,7 @@ enum class Panel { None, Lyrics, Queue, Eq }
 
 /** State that outlives any one screen: what's open, what was loaded, and the current search. */
 class Shell(val graph: Graph, val nav: NavHostController, val scope: CoroutineScope, private val pickFiles: () -> Unit) {
+    fun importFiles() { sheet = null; pickFiles() }
     var sheet by mutableStateOf<Sheet?>(null)
     var playSelection: (() -> Unit)? = null
     var playerOpen by mutableStateOf(false)
@@ -92,6 +105,14 @@ class Shell(val graph: Graph, val nav: NavHostController, val scope: CoroutineSc
     val library get() = graph.library
     val cloud get() = graph.cloud
     val catalog get() = graph.catalog
+
+    fun setPrivate(active: Boolean) {
+        player.resetUndo()
+        graph.prefs.privacy.set(active)
+        query = ""
+        results = null
+        graph.say(if (active) "Incognito on" else "History resumed")
+    }
 
     fun go(route: Any) {
         playerOpen = false
@@ -118,7 +139,7 @@ class Shell(val graph: Graph, val nav: NavHostController, val scope: CoroutineSc
     /** What's already known about the album being opened, so its page isn't empty while it loads. */
     var peek: Album? = null
     fun open(album: Album, from: String? = null) { lifted = from; peek = album; go(AlbumRoute(album.id)) }
-    fun importFiles() { sheet = null; pickFiles() }
+
 
     /** Runs a user action and reports a failure in plain words. */
     fun act(done: String? = null, block: suspend () -> Unit) = scope.launch {

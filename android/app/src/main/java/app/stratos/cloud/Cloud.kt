@@ -5,6 +5,11 @@ import app.stratos.BuildConfig
 import app.stratos.data.AppJson
 import app.stratos.data.Library
 import app.stratos.data.PlaylistRow
+import app.stratos.data.playlistIds
+import app.stratos.data.SmartRule
+import app.stratos.data.smartSections
+import app.stratos.data.encodeSections
+import app.stratos.data.legacyCompatible
 import app.stratos.data.Prefs
 import app.stratos.data.SavedRow
 import app.stratos.data.Session
@@ -13,6 +18,7 @@ import app.stratos.data.Track
 import app.stratos.source.Http
 import app.stratos.source.HttpError
 import app.stratos.source.get
+import app.stratos.source.flag
 import app.stratos.source.number
 import app.stratos.source.text
 import app.stratos.source.url
@@ -46,9 +52,20 @@ data class Person(
     val isFollowed: Boolean = false, val isMe: Boolean = false, val playlists: List<SharedList> = emptyList(),
 )
 
+@Serializable data class MusicRef(val kind: String, val id: String, val title: String, val artist: String? = null)
+@Serializable data class Conversation(val handle: String, val name: String, val body: String, val attached: Boolean, val unread: Int)
+@Serializable data class DirectMessage(
+    val id: String, val mine: Boolean, val body: String, val at: Long, val seen: Boolean,
+    val attached: Boolean, val attachment: MusicRef? = null,
+)
+
 @Serializable private data class SyncList(
     val id: String, val name: String, val description: String = "", val isPublic: Boolean = false,
     val updatedAt: Long, val deleted: Boolean = false, val tracks: List<Track> = emptyList(),
+    val children: List<String>? = null,
+    val rules: List<SmartRule>? = null,
+    val excluded: List<String>? = null,
+    val sections: List<SmartRule>? = null,
 )
 @Serializable private data class SyncSaved(val kind: String, val itemId: String, val data: JsonElement, val at: Long, val removed: Boolean = false)
 @Serializable private data class SyncReply(val playlists: List<SyncList>, val saved: List<SyncSaved>)
@@ -61,43 +78,51 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
         if (!available) error("Accounts aren't set up in this build")
         val request = Request.Builder().url(url("${BuildConfig.SITE_URL}/api$path", *query))
             .method(method, body?.toString()?.toRequestBody(JSON) ?: if (method == "GET" || method == "DELETE") null else "{}".toRequestBody(JSON))
-        val token = session.value?.token
+        val token = session.value?.token?.takeUnless { path.startsWith("/auth/") && path != "/auth/sign-out" }
         token?.let { request.header("Authorization", "Bearer $it") }
         return try {
             Http.json(request.build())
         } catch (e: HttpError) {
-            // The session ended somewhere else. Local music stays put until they sign in again.
-            if (e.code == 401 && token != null && session.value?.token == token) prefs.setSession(null)
+            // Expired requests may arrive after a different user signs in.
+            if (e.code == 401 && token != null && session.value?.token == token) {
+                clearSession(token)
+            }
             throw e
         }
     }
 
-    suspend fun signUp(name: String, handle: String, email: String, password: String) =
-        start(call("POST", "/auth/sign-up/email", buildJsonObject {
-            put("name", name.trim()); put("username", handle.trim().lowercase()); put("email", email.trim()); put("password", password)
-        }))
+    suspend fun availableName(username: String) = call("GET", "/auth/available/$username")["available"].flag
 
-    suspend fun signIn(login: String, password: String) {
-        val id = login.trim()
-        start(
-            if ('@' in id) call("POST", "/auth/sign-in/email", buildJsonObject { put("email", id); put("password", password) })
-            else call("POST", "/auth/sign-in/username", buildJsonObject { put("username", id.lowercase()); put("password", password) }),
-        )
+    private val authLock = Mutex()
+    private suspend fun clearSession(token: String) = authLock.withLock {
+        if (session.value?.token == token) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            library().clearAccountData()
+            prefs.setSession(null)
+        }
     }
 
-    private suspend fun start(reply: JsonElement) {
+    suspend fun authenticate(username: String, password: String, create: Boolean) = authLock.withLock {
+        check(session.value == null) { "Already signed in" }
+        val action = if (create) "sign-up" else "sign-in"
+        val reply = call("POST", "/auth/$action/username", buildJsonObject {
+            put("username", username); put("password", password)
+        })
         val token = reply["token"].text ?: error("Couldn't sign in. Try again.")
-        prefs.setSession(Session(token, reply["user"]["username"].text.orEmpty(), reply["user"]["name"].text.orEmpty(), reply["user"]["email"].text.orEmpty()))
+        val handle = reply["user"]["username"].text ?: error("Account missing")
+        prefs.setSession(Session(token, handle, reply["user"]["name"].text ?: handle))
         requestSync(0)
     }
 
     suspend fun refreshMe() {
         val token = session.value?.token ?: return
         val me = call("GET", "/me")
-        prefs.setSession(
-            Session(token, me["handle"].text.orEmpty(), me["name"].text.orEmpty(), me["email"].text.orEmpty(), me["bio"].text.orEmpty(),
-                me["followers"].number?.toInt() ?: 0, me["following"].number?.toInt() ?: 0),
-        )
+        authLock.withLock {
+            if (session.value?.token != token) return
+            prefs.setSession(
+                Session(token, me["handle"].text.orEmpty(), me["name"].text.orEmpty(), me["bio"].text.orEmpty(),
+                    me["followers"].number?.toInt() ?: 0, me["following"].number?.toInt() ?: 0),
+            )
+        }
     }
 
     suspend fun saveProfile(name: String, bio: String) {
@@ -107,16 +132,18 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
 
     /** Sends unsaved changes first, so signing out never loses an edit without saying so. */
     suspend fun signOut(force: Boolean = false) {
+        val token = session.value?.token ?: return
         if (!force) sync()
-        runCatching { call("POST", "/auth/sign-out") }
-        prefs.setSession(null)
-        library().clearAccountData()
+        if (session.value?.token != token) return
+        try { call("POST", "/auth/sign-out") }
+        catch (e: java.io.IOException) { if (!force && session.value?.token == token) throw e }
+        clearSession(token)
     }
 
     suspend fun deleteAccount(password: String) {
+        val token = session.value?.token ?: return
         call("POST", "/me/delete", buildJsonObject { put("password", password) })
-        prefs.setSession(null)
-        library().clearAccountData()
+        clearSession(token)
     }
 
     private inline fun <reified T> JsonElement.read(): T = AppJson.decodeFromJsonElement(this)
@@ -130,30 +157,114 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
     suspend fun feed(): List<SharedList> = call("GET", "/feed").read()
     suspend fun sharedList(id: String): SharedList = call("GET", "/playlists/$id").read()
 
+    suspend fun playbackBackup(action:String) = syncLock.withLock {
+        val token=session.value?.token ?: error("Sign in first")
+        val epoch=library().historyEpoch
+        val dao=db.dao()
+        val local=prefs.settings.value
+        val generation=prefs.privacy.session.value.generation
+        fun valid()=check(session.value?.token==token && prefs.privacy.canRecord(generation) && library().historyEpoch==epoch) { "Session or listening history changed" }
+        valid()
+        val path="/playback-backup"
+        when(action) {
+            "Save" -> {
+                val progress=dao.episodeBackup()
+                val tracks=progress.map { it.trackId }.chunked(200).flatMap { dao.trackRows(it) }.associateBy { it.id }
+                val episodes=progress.mapNotNull { row ->
+                    val t=tracks[row.trackId]?.let { app.stratos.data.decodeTrack(it.json) } ?: return@mapNotNull null
+                    EpisodeBackup(t.id,row.positionMs,row.durationMs,row.updatedAt,row.finished,t.title.take(400),t.artist.take(400),local.bookmarks[t.id].orEmpty())
+                }
+                val backup=PlaybackBackup(1,local.songGroups.filter { group -> group.all { it.startsWith("yt:") } },
+                    local.collections.filterKeys { !it.contains("local:") },episodes)
+                valid()
+                call("PUT",path,AppJson.encodeToJsonElement(backup))
+            }
+            "Restore" -> {
+                val backup=call("GET",path).read<PlaybackBackup>()
+                require(backup.version==1)
+                db.withTransaction {
+                    valid()
+                    for(entry in backup.episodes) {
+                        if((dao.episode(entry.trackId)?.updatedAt ?: -1L)>=entry.updatedAt) continue
+                        if(dao.track(entry.trackId)==null) library().remember(listOf(Track(entry.trackId,entry.title,entry.artist,
+                            durationMs=entry.durationMs,canSave=true,releaseType="Podcast episode")))
+                        dao.saveEpisode(entry.progress())
+                    }
+                    valid()
+                }
+                valid()
+                prefs.update { current -> current.copy(songGroups=mergeGroups(current.songGroups,backup.groups),
+                    collections=backup.collections+current.collections,
+                    bookmarks=current.bookmarks+backup.episodes.associate { e -> e.trackId to
+                        (current.bookmarks[e.trackId].orEmpty()+e.marks).distinct().take(30).sorted() }) }
+            }
+            "Delete" -> call("DELETE",path)
+            else -> error("Unknown backup action")
+        }
+        Unit
+    }
+
+    suspend fun rooms(): List<Room> = call("GET","/rooms").read()
+    suspend fun room(id:String): Room = call("GET","/rooms/$id").read()
+    suspend fun openRoom(name:String, kind:String, guest:String): Room = call("POST","/rooms",buildJsonObject {
+        put("name",name); put("kind",kind); put("guest",guest)
+    }).read()
+    suspend fun editRoom(room:Room, action:String, id:String?=null, songs:List<SharedSong>?=null, position:Long=0, member:String?=null):Room? {
+        val result = call("POST","/rooms/${room.id}",buildJsonObject {
+            put("revision",room.revision); put("action",action)
+            if (id != null) put("id",id)
+            if (member != null) put("member",member)
+            if (songs != null) put("tracks", AppJson.encodeToJsonElement(songs))
+            put("position",position.coerceIn(0,604800000))
+        })
+        return if (action=="close") null else result.read<Room>()
+    }
+
+    suspend fun inbox(): List<Conversation> = call("GET", "/messages").read()
+    suspend fun messages(handle: String, before: String? = null): List<DirectMessage> =
+        call("GET", "/messages/$handle", null, "before" to before).read()
+    suspend fun seen(handle: String, through: String) {
+        call("POST", "/messages/$handle/seen", buildJsonObject { put("through", through) })
+    }
+    suspend fun send(handle: String, body: String, attachment: MusicRef?, id: String) {
+        require(handle.matches(Regex("[a-z0-9_]{3,24}")))
+        val token = session.value?.token ?: error("Sign in to send a message")
+        if (attachment?.kind == "playlist") sync()
+        check(session.value?.token == token) { "Account changed" }
+        call("POST", "/messages/$handle", buildJsonObject {
+            put("body", body.trim())
+            put("clientId", id)
+            if (attachment != null) put("attachment", AppJson.encodeToJsonElement(attachment))
+        })
+    }
+
     private val syncLock = Mutex()
     private var pending: Job? = null
     private val syncingState = MutableStateFlow(false)
     val syncing: StateFlow<Boolean> = syncingState
 
     fun requestSync(delayMs: Long = 2500) {
-        if (!available || session.value == null) return
+        if (!available || session.value == null || prefs.settings.value.offlineMode) return
         pending?.cancel()
         // Changes stay marked as unsent, so a failed attempt is picked up by the next one.
         pending = scope.launch { delay(delayMs); runCatching { sync() } }
     }
 
     suspend fun sync() = syncLock.withLock {
+        if (prefs.settings.value.offlineMode) return@withLock
         val token = session.value?.token ?: return@withLock
         syncingState.value = true
         try {
             val dao = db.dao()
             val lists = dao.allPlaylists().filter { it.dirty }
-            val saved = dao.dirtySaved()
+            val saved = dao.dirtySaved().filterNot { it.itemId.startsWith("local:") }
             val body = buildJsonObject {
                 put("playlists", AppJson.encodeToJsonElement(lists.map { p ->
                     // Artwork saved on this phone means nothing on another one.
-                    val tracks = library().playlistTracksNow(p.id).map { if (it.art?.startsWith("file:") == true) it.copy(art = null) else it }
-                    SyncList(p.id, p.name, p.description, p.isPublic, p.updatedAt, p.deleted, tracks)
+                    val tracks = library().playlistTracksNow(p.id).filterNot { it.isLocal }.map { if (it.art?.startsWith("file:") == true) it.copy(art = null) else it }
+                    val sections = p.rule.smartSections()
+                    SyncList(p.id, p.name, p.description, p.isPublic, p.updatedAt, p.deleted, tracks, p.children.playlistIds(), sections.takeIf { it.legacyCompatible() },
+                        p.excluded.playlistIds().filterNot { it.startsWith("local:") }, sections)
                 }))
                 put("saved", AppJson.encodeToJsonElement(saved.map {
                     SyncSaved(it.kind, it.itemId, AppJson.parseToJsonElement(it.json), it.at, it.removed)
@@ -162,6 +273,7 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
             val reply: SyncReply = call("POST", "/sync", body).read()
             if (session.value?.token != token) return@withLock
             db.withTransaction {
+                if (session.value?.token != token) return@withTransaction
                 val sentLists = lists.associate { it.id to it.updatedAt }
                 val localLists = dao.allPlaylists().associateBy { it.id }
                 reply.playlists.forEach { p ->
@@ -169,13 +281,37 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
                     // Edited while the request was in flight: keep it and send it next time.
                     if (local != null && local.dirty && local.updatedAt != sentLists[p.id]) return@forEach
                     if (p.deleted) { dao.dropPlaylist(p.id); dao.clearItems(p.id); return@forEach }
-                    library().remember(p.tracks.filter { !it.isLocal || dao.track(it.id) == null })
-                    dao.putPlaylist(PlaylistRow(p.id, p.name, p.description, p.isPublic, p.updatedAt, dirty = false))
-                    dao.replaceItems(p.id, p.tracks.map { it.id })
+                    library().remember(p.tracks.filterNot { it.isLocal })
+                    val children = if (p.isPublic) emptyList() else p.children ?: local?.children?.playlistIds().orEmpty()
+                    val previous = local?.excluded?.playlistIds().orEmpty()
+                    val excluded = when {
+                        p.isPublic -> emptyList()
+                        p.excluded == null -> previous
+                        else -> p.excluded.filterNot { it.startsWith("local:") } + previous.filter { it.startsWith("local:") }
+                    }
+                    val preserve = p.sections == null && !local?.rule.smartSections().legacyCompatible()
+                    val rule = when {
+                        p.isPublic -> null
+                        p.sections != null -> p.sections.encodeSections()
+                        preserve || p.rules == null -> local?.rule
+                        else -> p.rules.encodeSections()
+                    }
+                    dao.putPlaylist(PlaylistRow(p.id, p.name, p.description, p.isPublic, p.updatedAt,
+                        dirty = preserve || (p.children == null && children.isNotEmpty()) || (p.rules == null && rule != null) ||
+                            (p.excluded == null && excluded.any { !it.startsWith("local:") }),
+                        excluded = AppJson.encodeToString(excluded.distinct()),
+                        children = AppJson.encodeToString(children), rule = rule))
+                    val ids = p.tracks.filterNot { it.isLocal }.map { it.id }.toMutableList()
+                    val remoteIds = ids.toSet()
+                    library().playlistTracksNow(p.id).forEachIndexed { index, t ->
+                        if (t.isLocal && t.id !in remoteIds) ids.add(index.coerceAtMost(ids.size), t.id)
+                    }
+                    dao.replaceItems(p.id, ids)
                 }
                 val sentSaved = saved.associate { (it.kind to it.itemId) to it.at }
                 val localSaved = dao.allSaved().associateBy { it.kind to it.itemId }
                 val keep = reply.saved.filter { s ->
+                    if (s.itemId.startsWith("local:")) return@filter false
                     val local = localSaved[s.kind to s.itemId]
                     local == null || !local.dirty || local.at == sentSaved[s.kind to s.itemId]
                 }

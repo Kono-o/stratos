@@ -190,13 +190,21 @@ class Analyser(private val rate: Int) {
 
 /** Sits between the decoder and the speaker: equalises the sound and shows it to the visuals. */
 @OptIn(UnstableApi::class)
-class Rack : BaseAudioProcessor() {
+class Rack(private val analyse:Boolean=true) : BaseAudioProcessor() {
     @Volatile private var gains: List<Float>? = null
     private var applied: List<Float>? = null
     private var eq: Equaliser? = null
     private var analyser: Analyser? = null
 
-    fun set(on: Boolean, values: List<Float>) { gains = values.takeIf { on && it.any { g -> abs(g) > .05f } } }
+    @Volatile private var options: ChannelOptions? = null
+    private var activeOptions: ChannelOptions? = null
+    private var mixer: ChannelMix? = null
+
+    internal fun set(settings: app.stratos.data.Settings) {
+        gains = settings.eq.takeIf { settings.eqOn && it.any { g -> abs(g) > .05f } }
+        options = ChannelOptions(settings.preampDb, settings.balance, settings.mono, settings.crossfeed)
+            .takeUnless { it == ChannelOptions() }
+    }
 
     override fun onConfigure(format: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (format.encoding != C.ENCODING_PCM_16BIT) throw AudioProcessor.UnhandledAudioFormatException(format)
@@ -206,24 +214,40 @@ class Rack : BaseAudioProcessor() {
     override fun queueInput(input: ByteBuffer) {
         val format = inputAudioFormat
         if (applied !== gains) { applied = gains; eq = applied?.let { Equaliser(format.sampleRate, format.channelCount, it) } }
-        val scope = analyser ?: Analyser(format.sampleRate).also { analyser = it }
+        val requested = options
+        if (activeOptions != requested) {
+            activeOptions = requested
+            mixer = requested?.let { ChannelMix(format.sampleRate, it) }
+        }
+        val mixChannels = mixer
+        val scope = if(analyse) analyser ?: Analyser(format.sampleRate).also { analyser = it } else null
         val filter = eq
         val out = replaceOutputBuffer(input.remaining())
         val channels = format.channelCount
         while (input.remaining() >= channels * 2) {
+            if (channels == 2 && mixChannels != null) {
+                mixChannels.process(input.short / 32768f, input.short / 32768f)
+                val l = filter?.process(mixChannels.left, 0) ?: mixChannels.left
+                val r = filter?.process(mixChannels.right, 1) ?: mixChannels.right
+                out.putShort((l * 32768f).toInt().coerceIn(-32768, 32767).toShort())
+                out.putShort((r * 32768f).toInt().coerceIn(-32768, 32767).toShort())
+                scope?.add((l + r) * .5f)
+                continue
+            }
             var mix = 0f
             for (c in 0 until channels) {
                 val raw = input.short
-                val x = if (filter == null) raw / 32768f else filter.process(raw / 32768f, c)
-                out.putShort(if (filter == null) raw else (x * 32767f).toInt().coerceIn(-32768, 32767).toShort())
+                val sample = raw / 32768f * (mixChannels?.gain ?: 1f)
+                val x = filter?.process(sample, c) ?: sample
+                out.putShort(if (filter == null && mixChannels == null) raw else (x * 32767f).toInt().coerceIn(-32768, 32767).toShort())
                 mix += x
             }
-            scope.add(mix / channels)
+            scope?.add(mix / channels)
         }
         out.flip()
     }
 
     override fun onFlush() = clear()
     override fun onReset() = clear()
-    private fun clear() { applied = null; eq = null; analyser = null; Scope.flush() }
+    private fun clear() { activeOptions = null; mixer = null; applied = null; eq = null; analyser = null; if(analyse) Scope.flush() }
 }

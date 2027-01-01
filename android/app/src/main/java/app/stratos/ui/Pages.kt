@@ -45,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import app.stratos.BuildConfig
 import app.stratos.R
 import app.stratos.data.Track
+import app.stratos.data.albumLinks
+import app.stratos.data.smartSections
 import kotlinx.coroutines.delay
 
 /** Page frame with a back button. The title appears in the bar once the large one scrolls away. */
@@ -93,16 +95,24 @@ private fun OpenCase(art: String?, playing: Boolean, token: String?) = BoxWithCo
 
 /** The same row of controls on every album and playlist: keep on the left, play on the right. */
 @Composable
-private fun Controls(tracks: List<Track>, left: @Composable RowScope.() -> Unit) {
+private fun Controls(tracks: List<Track>, collection: String? = null, left: @Composable RowScope.() -> Unit) {
     val shell = LocalShell.current
     val now = shell.player.now.watch(shell.player.now.value)
-    val here = now.track != null && tracks.any { it.id == now.track.id } && shell.player.queue.value.firstOrNull()?.id == tracks.firstOrNull()?.id
+    if (collection != null) {
+        val prefs = shell.graph.prefs
+        val options = prefs.settings.watch(prefs.settings.value).collections[collection]
+        SettingRow("Playback preferences", options?.summary ?: "Order, linked songs, offline and explicit tracks", icon = R.drawable.ic_tune) {
+            shell.sheet = Sheet.CollectionOptions(collection)
+        }
+    }
+    val here = if (collection != null) now.track != null && shell.player.collection == collection
+        else now.track != null && tracks.any { it.id == now.track.id } && shell.player.queue.value.firstOrNull()?.id == tracks.firstOrNull()?.id
     Row(Modifier.fillMaxWidth().padding(start = Gutter - 2.dp, end = Gutter - 2.dp, top = 16.dp, bottom = 14.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         left()
         Spacer(Modifier.weight(1f))
-        IconKey(R.drawable.ic_shuffle, "Shuffle", size = 54.dp, enabled = tracks.isNotEmpty()) { shell.player.play(tracks, shuffle = true) }
+        IconKey(R.drawable.ic_shuffle, "Shuffle", size = 54.dp, enabled = tracks.isNotEmpty()) { shell.player.play(tracks, shuffle = true, collectionId = collection) }
         val playing = here && now.playing
-        IconKey(if (playing) R.drawable.ic_pause else R.drawable.ic_play_arrow, if (playing) "Pause" else "Play all", Modifier.size(80.dp, 54.dp), glyph = 28.dp, finish = Finish.Bright, enabled = tracks.isNotEmpty()) { if (here) shell.player.toggle() else shell.player.play(tracks) }
+        IconKey(if (playing) R.drawable.ic_pause else R.drawable.ic_play_arrow, if (playing) "Pause" else "Play all", Modifier.size(80.dp, 54.dp), glyph = 28.dp, finish = Finish.Bright, enabled = tracks.isNotEmpty()) { if (playing) shell.player.toggle() else shell.player.play(tracks, collectionId = collection, playAll = true) }
     }
 }
 
@@ -111,7 +121,13 @@ private fun LazyListScope.status(load: Load<*>, shell: Shell, key: String) {
     if (load is Load.Failed) item { Notice("Couldn't load this", load.message, action = "Try again") { shell.reload(key) } }
 }
 
-private fun summary(tracks: List<Track>) = count(tracks.size, "song") + if (tracks.isEmpty()) "" else ", ${span(tracks.sumOf { it.durationMs })}"
+internal fun summary(tracks: List<Track>): String {
+    val songs = count(tracks.size, "song")
+    val known = tracks.sumOf { it.durationMs.coerceAtLeast(0L) }
+    if (known <= 0) return songs
+    val time = if (known < 60_000) clock(known) else span(known)
+    return if (tracks.any { it.durationMs <= 0 }) "$songs, at least $time" else "$songs, $time"
+}
 
 @Composable
 fun AlbumScreen(id: String, padding: PaddingValues) {
@@ -130,7 +146,10 @@ fun AlbumScreen(id: String, padding: PaddingValues) {
             Header(album.title, listOfNotNull(album.year, if (load is Load.Ready) summary(tracks) else null).joinToString(", "), album.artist, album.artistId?.let { a -> { shell.go(ArtistRoute(a)) } }) {
                 OpenCase(album.art, now.playing && tracks.any { it.id == now.track?.id }, shell.lifted?.takeIf { it.endsWith(" $id") })
             }
-            Controls(tracks) {
+            if (shell.cloud.session.watch(null) != null) SettingRow(if (album.isPlaylist) "Send playlist" else "Send album") {
+                shell.sheet = Sheet.Send(app.stratos.cloud.MusicRef("album", album.id, album.title))
+            }
+            Controls(tracks, "album:$id") {
                 IconKey(if (saved) R.drawable.ic_favorite_fill else R.drawable.ic_favorite, if (saved) "Remove from library" else "Add to library", lamp = saved, size = 54.dp) {
                     shell.act(if (saved) "Removed from your library" else "Added to your library") { shell.library.setSaved(album, !saved) }
                 }
@@ -146,7 +165,7 @@ fun AlbumScreen(id: String, padding: PaddingValues) {
             TrackRow(
                 t, number = i + 1, showArt = album.isPlaylist, playing = now.track?.id == t.id, saved = states[t.id]?.state == "done",
                 detail = if (own && !album.isPlaylist) album.artist else null, onMore = { shell.sheet = Sheet.TrackMenu(t) },
-            ) { shell.player.play(tracks, i) }
+            ) { shell.player.play(tracks, i, collectionId = "album:$id") }
         }
         item("credit") { Text(listOfNotNull("From ${sourceLabel(id)}", (album.licence ?: tracks.firstOrNull()?.licence)?.let(::licenceName)).joinToString(", "), Modifier.padding(Gutter), Ink.Faint, style = Type.Small) }
     }
@@ -194,7 +213,7 @@ fun ArtistScreen(id: String, padding: PaddingValues) {
                 }
             }
             Controls(page.tracks) {
-                Action(if (saved) "Favourited" else "Favourite", Modifier, if (saved) R.drawable.ic_favorite_fill else R.drawable.ic_favorite, primary = false) {
+                Action(if (saved) "Following" else "Follow", Modifier, if (saved) R.drawable.ic_favorite_fill else R.drawable.ic_favorite, primary = false) {
                     shell.act { shell.library.setSaved(artist, !saved) }
                 }
             }
@@ -221,26 +240,98 @@ fun ArtistScreen(id: String, padding: PaddingValues) {
 fun PlaylistScreen(id: String, padding: PaddingValues) {
     val shell = LocalShell.current
     val row = shell.library.keep("playlist $id") { shell.library.dao.playlist(id) }.watch(null)
-    val tracks = shell.library.keep("tracks $id") { shell.library.playlistTracks(id) }.watch(null).orEmpty()
+    val entries = shell.library.keep("entries $id") { shell.library.playlistEntries(id) }.watch(null).orEmpty()
+    val tracks = remember(entries) { entries.map { it.track } }
+    val links = remember(entries, id) {
+        albumLinks(entries.takeWhile { it.sourceId == id && !it.automatic }.map { it.track })
+    }
+    var expanded by remember(id) { mutableStateOf(emptySet<String>()) }
+    val starts = remember(links) { links.associateBy { it.start } }
+    val visible = remember(links, expanded, tracks.size) {
+        val hidden = links.filter { it.contiguous && it.release !in expanded }
+            .flatMapTo(hashSetOf()) { it.positions.drop(1) }
+        tracks.indices.filterNot { it in hidden }
+    }
     val states = shell.library.keep("downloads") { shell.library.downloads }.watch(null).orEmpty().associateBy { it.trackId }
     val now = shell.player.now.watch(shell.player.now.value)
     val session = shell.cloud.session.watch(null)
     val playlist = row ?: return Page("", padding) {}
+    val sections = remember(playlist.rule) { playlist.rule.smartSections() }
 
     Page(playlist.name, padding, { if (playlist.isPublic && session != null) ShareButton(id, playlist.name) }) {
         item("header") {
             Header(playlist.name, "${if (playlist.isPublic) "Public" else "Private"}, ${summary(tracks)}", note = playlist.description, showTitle = playlist.name.length > 22) {
                 MiniDisc(id, playlist.name, null, tracks.mapNotNull { t -> t.art }.distinct().take(4), Modifier.width(262.dp), big = true)
             }
-            Controls(tracks) {
+            if (!playlist.isPublic) SettingRow("Smart sections", when {
+                sections.isEmpty() -> "Automatically add matching library songs"
+                else -> "${sections.count { it.enabled }} of ${sections.size} active · Edit and reorder"
+            }, icon = R.drawable.ic_tune) {
+                shell.sheet = Sheet.SmartPlaylist(id)
+            }
+            if (!playlist.isPublic) SettingRow("Linked playlists", "Order sources, manage hidden songs and see where this playlist is used", icon = R.drawable.ic_link) {
+                shell.sheet = Sheet.PlaylistLinks(id)
+            }
+            val prefs=shell.graph.prefs
+            val pinned=id in prefs.settings.watch(prefs.settings.value).pinnedLists
+            SettingRow("Keep offline","Save additions about every six hours. Turning off keeps saved copies.",pinned) {
+                prefs.update { it.copy(pinnedLists=if(pinned) it.pinnedLists-id else it.pinnedLists+id) }
+                shell.graph.downloads.schedulePins()
+                if(!pinned && !prefs.settings.value.offlineMode) shell.act { shell.graph.downloads.save(tracks,true) }
+            }
+            val ready = tracks.filter { states[it.id]?.state == "done" }
+            if (ready.isNotEmpty()) SettingRow("Play offline copies", "${ready.size} of ${tracks.size} songs · No audio streaming", icon = R.drawable.ic_download_done) {
+                shell.player.play(ready, offline = true, collectionId = "playlist:$id", playAll = true)
+            }
+            if (session != null && playlist.isPublic) SettingRow("Send playlist") {
+                shell.sheet = Sheet.Send(app.stratos.cloud.MusicRef("playlist", id, playlist.name))
+            }
+            Controls(tracks, "playlist:$id") {
                 IconKey(R.drawable.ic_edit, "Edit playlist", size = 54.dp) { shell.sheet = Sheet.EditPlaylist(id) }
                 SaveAll(tracks, states.filterValues { it.state == "done" }.keys)
             }
         }
         if (tracks.isEmpty()) item { Notice("This playlist is empty", "Search for a song, open its menu, and choose Add to playlist.", action = "Find songs") { shell.go(SearchRoute) } }
-        items(tracks.size, { "${tracks[it].id} $it" }) { i ->
+        items(visible.size, { "${tracks[visible[it]].id} ${visible[it]}" }) { rowIndex ->
+            val i = visible[rowIndex]
+            val link = starts[i]
+            if (link != null) {
+                val open = link.release in expanded
+                val info = if (!link.contiguous) "Across this playlist" else if (open) "Hide tracks" else "Show tracks"
+                SettingRow(link.title, "Linked album · ${count(link.songs.size, "song")} · $info", icon = R.drawable.ic_album) {
+                    expanded = if (open) expanded - link.release else expanded + link.release
+                }
+                if (open) {
+                    SettingRow("Play album in release order", icon = R.drawable.ic_play_arrow) {
+                        shell.player.play(link.songs)
+                    }
+                    if (!link.contiguous || link.positions.map { tracks[it].id } != link.ordered) {
+                        SettingRow("Group in album order", "Keep the first song’s position and move the other songs next to it", icon = R.drawable.ic_link) {
+                            shell.act("Grouped in album order") {
+                                shell.library.editPlaylistTracks(id) { current ->
+                                    check(albumLinks(current).contains(link)) { "The album changed. Reopen this playlist." }
+                                    val grouped = link.gather(current)
+                                    current.clear()
+                                    current.addAll(grouped)
+                                }
+                            }
+                        }
+                    }
+                    if (link.release.startsWith("yt:")) SettingRow("Open album", "Private playlists follow new tracks when this album refreshes") {
+                        shell.go(AlbumRoute(link.release))
+                    }
+                }
+                if (link.contiguous && !open) return@items
+            }
             val t = tracks[i]
-            TrackRow(t, playing = now.track?.id == t.id, saved = states[t.id]?.state == "done", onMore = { shell.sheet = Sheet.TrackMenu(t, id, i) }) { shell.player.play(tracks, i) }
+            val entry = entries[i]
+            TrackRow(t, playing = now.track?.id == t.id, saved = states[t.id]?.state == "done",
+                detail = when {
+                    entry.sourceId != id -> "${t.artist} · From ${entry.sourceName}"
+                    entry.automatic -> "${t.artist} · ${entry.sectionLabel}"
+                    else -> null
+                },
+                onMore = { shell.sheet = if (entry.sourceId == id && !entry.automatic) Sheet.TrackMenu(t, id, i) else Sheet.TrackMenu(t, inheritedIn = id) }) { shell.player.play(tracks, i, collectionId = "playlist:$id") }
         }
     }
 }
@@ -293,11 +384,11 @@ fun ChartScreen(genre: String, padding: PaddingValues) {
     val load = load(key) { if (mixed) mix(tastes, shell.catalog::trending) else shell.catalog.trending(genre.ifEmpty { null }) }
     val tracks = load.value.orEmpty()
     val now = shell.player.now.watch(shell.player.now.value)
-    val title = if (mixed) "Your genres" else genre.ifEmpty { "Trending" }.let(::genreName)
+    val title = if (mixed) "Your genres" else genre.ifEmpty { "Discover" }.let(::genreName)
     Page(title, padding) {
         item("title") {
             Text(title, Modifier.padding(horizontal = Gutter).semantics { heading() }, style = Type.Page)
-            Text("Most played on Audius this week", Modifier.padding(horizontal = Gutter, vertical = 4.dp), Ink.Soft, style = Type.Small)
+            Text("From YouTube Music", Modifier.padding(horizontal = Gutter, vertical = 4.dp), Ink.Soft, style = Type.Small)
             Controls(tracks) { IconKey(R.drawable.ic_playlist_add, "Add all to a playlist", enabled = tracks.isNotEmpty(), size = 54.dp) { shell.sheet = Sheet.AddTo(tracks) } }
         }
         status(load, shell, key)
@@ -315,6 +406,7 @@ fun HistoryScreen(padding: PaddingValues) {
             Text("History", Modifier.padding(horizontal = Gutter).semantics { heading() }, style = Type.Page)
             Text("Only you can see this. It stays on this phone.", Modifier.padding(horizontal = Gutter, vertical = 6.dp), Ink.Soft, style = Type.Small)
         }
+        item { SettingRow("Listening stats", "See your top songs and Taste DNA", icon = R.drawable.ic_history) { shell.go(ListeningRoute()) } }
         if (tracks.isEmpty()) item { Notice("Nothing played yet", "Songs you listen to for more than ten seconds show up here.") }
         items(tracks.size, { tracks[it].id }) { i -> TrackRow(tracks[i], playing = now.track?.id == tracks[i].id, onMore = { shell.sheet = Sheet.TrackMenu(tracks[i]) }) { shell.player.play(tracks, i) } }
     }

@@ -101,6 +101,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
@@ -392,14 +395,16 @@ fun DeckScreen() {
             Row(Modifier.fillMaxWidth().then(pull).padding(top = 6.dp, bottom = 10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                 IconKey(R.drawable.ic_keyboard_arrow_down, "Close player", size = 44.dp, glyph = 24.dp) { shell.playerOpen = false }
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(track.album ?: "Playing from ${track.source}", color = Ink.Soft, style = Type.Tab, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val privacy = shell.graph.prefs.privacy
+                    val incognito = privacy.session.watch(privacy.session.value).active
+                    Text(if (incognito) "Incognito · History paused" else if (shell.player.offlineOnly) "Offline queue" else track.album ?: "Playing from ${track.source}", color = Ink.Soft, style = Type.Tab, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 IconKey(R.drawable.ic_more_vert, "More options", size = 44.dp) { shell.sheet = Sheet.TrackMenu(track) }
             }
 
             Glass(Modifier.fillMaxWidth().weight(1f)) {
                 AnimatedContent(shell.panel, Modifier.fillMaxSize(), transitionSpec = { (fadeIn(tween(220)) + scaleIn(tween(260), .97f)) togetherWith fadeOut(tween(120)) }, label = "glass") { panel ->
-                    when (panel) { Panel.Lyrics -> Lyrics(); Panel.Queue -> Queue(); Panel.Eq -> EqPanel(Modifier.fillMaxSize().padding(14.dp)); else -> Screen() }
+                    when (panel) { Panel.Lyrics -> if (track.isEpisode) Screen() else Lyrics(); Panel.Queue -> Queue(); Panel.Eq -> EqPanel(Modifier.fillMaxSize().padding(14.dp)); else -> Screen() }
                 }
             }
 
@@ -417,12 +422,17 @@ fun DeckScreen() {
 
             Row(Modifier.fillMaxWidth().padding(top = if (short) 4.dp else 10.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    IconKey(R.drawable.ic_skip_previous, "Previous", Modifier.size(60.dp), glyph = 30.dp) { shell.player.previous() }
+                    if (track.isEpisode) Key("Back 15 seconds", Modifier.size(60.dp), onClick = { shell.player.seek((shell.player.lyricPosition() - 15000L).coerceAtLeast(0)) }) {
+                        Text("−15s", style = Type.Figure)
+                    } else IconKey(R.drawable.ic_skip_previous, "Previous", Modifier.size(60.dp), glyph = 30.dp) { shell.player.previous() }
                     IconKey(R.drawable.ic_shuffle, "Shuffle", Modifier.size(60.dp, 48.dp).semantics { stateDescription = if (now.shuffle) "On" else "Off" }, now.shuffle) { shell.player.toggleShuffle() }
                 }
                 Wheel(Modifier.size(wheelSize))
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    IconKey(R.drawable.ic_skip_next, "Next", Modifier.size(60.dp), glyph = 30.dp) { shell.player.next() }
+                    if (track.isEpisode) Key("Forward 30 seconds", Modifier.size(60.dp), onClick = {
+                        shell.player.seek((shell.player.lyricPosition() + 30000L).coerceAtMost(now.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE))
+                    }) { Text("+30s", style = Type.Figure) }
+                    else IconKey(R.drawable.ic_skip_next, "Next", Modifier.size(60.dp), glyph = 30.dp) { shell.player.next() }
                     IconKey(
                         if (now.repeat == Player.REPEAT_MODE_ONE) R.drawable.ic_repeat_one else R.drawable.ic_repeat, "Repeat",
                         Modifier.size(60.dp, 48.dp).semantics { stateDescription = when (now.repeat) { Player.REPEAT_MODE_ONE -> "One song"; Player.REPEAT_MODE_ALL -> "All"; else -> "Off" } },
@@ -433,7 +443,14 @@ fun DeckScreen() {
 
             fun flip(p: Panel) { shell.panel = if (shell.panel == p) Panel.None else p }
             Row(Modifier.padding(top = if (short) 8.dp else 14.dp, bottom = 10.dp).fillMaxWidth().panel().padding(4.dp)) {
-                DeckTab(R.drawable.ic_lyrics, "Lyrics", shell.panel == Panel.Lyrics) { flip(Panel.Lyrics) }
+                if (track.isEpisode) {
+                    val prefs = shell.graph.prefs
+                    val speed = prefs.settings.watch(prefs.settings.value).podcastSpeed
+                    DeckTab(R.drawable.ic_timer, "${speed}×", speed != 1f) {
+                        val choices = listOf(.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
+                        prefs.update { it.copy(podcastSpeed = choices[(choices.indexOf(speed) + 1) % choices.size]) }
+                    }
+                } else DeckTab(R.drawable.ic_lyrics, "Lyrics", shell.panel == Panel.Lyrics) { flip(Panel.Lyrics) }
                 DeckTab(R.drawable.ic_queue_music, "Queue", shell.panel == Panel.Queue) { flip(Panel.Queue) }
                 DeckTab(R.drawable.ic_tune, "Sound", shell.panel == Panel.Eq) { flip(Panel.Eq) }
                 DeckTab(R.drawable.ic_timer, "Sleep", now.sleepAt != null) { shell.sheet = Sheet.Sleep }
@@ -483,7 +500,7 @@ fun LikeKey(track: Track, size: Dp) {
     }
 }
 
-enum class Visual(val label: String) { Record("Record"), Dots("Dots"), Cover("Cover"), Chrome("Chrome"), Beams("Beams"), Steps("Steps"), CD("Picture CD") }
+enum class Visual(val label: String) { Record("Record"), Dots("Dots"), Cover("Cover"), Chrome("Chrome"), Beams("Beams"), Steps("Steps"), CD("Picture CD"), Bloom("Bloom") }
 val visuals = Visual.entries.filter { it != Visual.Chrome || canShade }
 
 // A new install starts on the last visual, even on phones without the Chrome shader.
@@ -517,6 +534,44 @@ private fun Screen() {
             BoxWithConstraints(Modifier.fillMaxSize(), Alignment.Center) {
                 val cols = 60; val rows = (cols * (maxHeight / maxWidth)).toInt().coerceIn(20, 110)
                 when (visual) {
+                    Visual.Bloom -> {
+                        val side = minOf(maxWidth, maxHeight) * .8f
+                        val tint by animateColorAsState(rememberTint(track.art)?.let { Color(it) } ?: Ink.Needle, tween(800), label = "halo")
+                        Box(Modifier.fillMaxSize().clipToBounds(), Alignment.Center) {
+                            Canvas(Modifier.fillMaxSize()) {
+                                meter.frame
+                                drawRect(Ink.Glass)
+                                val t = meter.time * .35f
+                                for (i in 0..2) {
+                                    val phase = t + i * 2.0944f
+                                    val spot = center + Offset(cos(phase) * size.width * .38f, sin(phase) * size.height * .38f)
+                                    val light = lerp(tint, Ink.Glow, i * .13f)
+                                    drawRect(Brush.radialGradient(listOf(light.copy(alpha = .55f + meter.level.coerceIn(0f, 1f) * .3f), Color.Transparent), spot, size.maxDimension * .64f))
+                                }
+                            }
+                            Box(Modifier.size(side).graphicsLayer {
+                                meter.frame
+                                val t = meter.time * .6f
+                                rotationY = sin(t) * 9f
+                                rotationX = cos(t * .67f) * 6f
+                                translationY = sin(t * .8f) * size.height * .025f
+                                cameraDistance = 18f * density
+                                scaleX = 1f + meter.level * .04f
+                                scaleY = scaleX
+                                shadowElevation = 16.dp.toPx()
+                                shape = RoundedCornerShape(18.dp)
+                                clip = true
+                            }) {
+                                Art(track.art, Modifier.fillMaxSize())
+                                Canvas(Modifier.fillMaxSize()) {
+                                    meter.frame
+                                    val x = (.5f + sin(meter.time * .42f) * .95f) * size.width
+                                    drawRect(Brush.linearGradient(listOf(Color.Transparent, Color.White.copy(alpha = .15f), Color.Transparent),
+                                        Offset(x - size.width * .32f, 0f), Offset(x + size.width * .24f, size.height * .24f)))
+                                }
+                            }
+                        }
+                    }
                     Visual.CD -> {
                         val tint by animateColorAsState(rememberTint(track.art)?.let { Color(it) } ?: Ink.Needle, label = "tray")
                         Canvas(Modifier.fillMaxSize()) {
@@ -684,33 +739,87 @@ fun EqPanel(modifier: Modifier = Modifier) {
 private fun Lyrics() {
     val shell = LocalShell.current
     val track = shell.player.now.watch(shell.player.now.value).track ?: return
-    val enabled = shell.graph.prefs.settings.watch(shell.graph.prefs.settings.value).lyrics
-    if (!enabled) return Notice("Lyrics are off", "Looking up lyrics sends the song's title and artist to LRCLIB.", action = "Turn on") { shell.graph.prefs.update { it.copy(lyrics = true) } }
-    val key = "lyrics:${track.id}"
-    val load = load(key) { java.util.Optional.ofNullable(shell.graph.lyrics.find(track)) }
+    val settings = shell.graph.prefs.settings.watch(shell.graph.prefs.settings.value)
+    if (!settings.lyrics) return Notice("Lyrics are off", "Looking up lyrics sends the song's title and artist to your selected libraries.", action = "Turn on") { shell.graph.prefs.update { it.copy(lyrics = true) } }
+    if (settings.lyricLibraries.isEmpty()) return Notice("No libraries selected", "Choose at least one lyrics library.", action = "Choose libraries") { shell.go(SourcesRoute) }
+    val key = "lyrics:${track.id}:${settings.lyricLibraries.sorted()}"
+    val load = load(key) { java.util.Optional.ofNullable(shell.graph.lyrics.find(track, settings.lyricLibraries)) }
     val lyrics = load.value?.orElse(null)
     when {
         load is Load.Busy -> Text("Finding lyrics", Modifier.padding(Gutter), Ink.GlowSoft, style = Type.Lyric)
         load is Load.Failed -> Notice("Couldn't load lyrics", load.message, action = "Try again") { shell.reload(key) }
-        lyrics == null -> Notice("No lyrics for this one", "LRCLIB is community-run, so newer and smaller releases are often missing.")
-        lyrics.instrumental && !lyrics.synced && lyrics.plain == null -> Notice("This one is instrumental", "LRCLIB lists no words for this recording.")
+        lyrics == null -> Notice("No lyrics for this one", "Try another library in YouTube Music settings.")
+        lyrics.instrumental && !lyrics.synced && lyrics.plain == null -> Notice("This one is instrumental", "The library lists no words for this recording.")
         lyrics.synced -> {
-            val current = Lrc.lineAt(lyrics.lines, shell.player.position.watch(0L) + 250)
+            var offset by remember(track.id) { mutableStateOf(0L) }
+            LaunchedEffect(track.id) { offset = shell.library.dao.lyrics(track.id)?.offsetMs ?: 0L }
+            val playing = shell.player.now.watch(shell.player.now.value).playing
+            var clock by remember(track.id) { mutableStateOf(shell.player.position.value) }
+            val position = shell.player.position.watch(0L)
+            LaunchedEffect(track.id, playing, lyrics.wordSync) {
+                while (playing && lyrics.wordSync) {
+                    clock = shell.player.lyricPosition()
+                    delay(50)
+                }
+            }
+            val at = (if (playing && lyrics.wordSync) clock else position) + offset
+            val current = Lrc.lineAt(lyrics.lines, at)
+            val latin = romanised(settings.latinLyrics, lyrics) { lyrics.lines.map { it.text } }
             val list = rememberLazyListState()
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                // Follow the song, but leave the list alone while someone is reading ahead.
-                LaunchedEffect(current) { if (current >= 0 && !list.isScrollInProgress) list.animateScrollToItem(current) }
-                LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(start = 20.dp, end = 20.dp, top = maxHeight * .32f, bottom = maxHeight * .6f)) {
-                    items(lyrics.lines.size) { i ->
-                        val line = lyrics.lines[i]
-                        val color by animateColorAsState(if (i == current) Ink.Glow else Ink.Glow.copy(alpha = if (i < current) .3f else .46f), tween(260), label = "line")
-                        val size by animateFloatAsState(if (i == current) 1f else .93f, spring(.6f, 300f), label = "size")
-                        Text(line.text.ifEmpty { " " }, Modifier.fillMaxWidth().clickable(remember { MutableInteractionSource() }, null) { shell.player.seek(line.atMs) }.graphicsLayer { transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, .5f); scaleX = size; scaleY = size }.padding(vertical = 8.dp), color, style = Type.Lyric)
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (android.os.Build.VERSION.SDK_INT >= 29) Text("Latin", Modifier.clickable {
+                        shell.graph.prefs.update { it.copy(latinLyrics = !it.latinLyrics) }
+                    }.padding(10.dp), if (settings.latinLyrics) Ink.Glow else Ink.GlowSoft, style = Type.Figure)
+                    Text(lyrics.provider, Modifier.weight(1f), Ink.GlowSoft, style = Type.Figure, maxLines = 1)
+                    fun shift(value: Long) {
+                        val amount = value.coerceIn(-10000L, 10000L)
+                        offset = amount
+                        shell.act { shell.library.dao.shiftLyrics(track.id, amount) }
+                    }
+                    Text("−", Modifier.clickable(onClickLabel = "Delay lyrics by 100 milliseconds") { shift(offset - 100) }.padding(12.dp), Ink.Glow, style = Type.Lit)
+                    Text("${offset} ms", Modifier.clickable(onClickLabel = "Reset timing") { shift(0) }.padding(8.dp), Ink.GlowSoft, style = Type.Figure)
+                    Text("+", Modifier.clickable(onClickLabel = "Advance lyrics by 100 milliseconds") { shift(offset + 100) }.padding(12.dp), Ink.Glow, style = Type.Lit)
+                }
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    // Follow the song, but leave the list alone while someone is reading ahead.
+                    LaunchedEffect(current) { if (current >= 0 && !list.isScrollInProgress) list.animateScrollToItem(current) }
+                    LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(start = 20.dp, end = 20.dp, top = maxHeight * .32f, bottom = maxHeight * .6f)) {
+                        items(lyrics.lines.size) { i ->
+                            val line = lyrics.lines[i]
+                            val color by animateColorAsState(if (i == current) Ink.Glow else Ink.Glow.copy(alpha = if (i < current) .3f else .46f), tween(260), label = "line")
+                            val size by animateFloatAsState(if (i == current) 1f else .93f, spring(.6f, 300f), label = "size")
+                            val words = buildAnnotatedString {
+                                if (i != current || line.cues.isEmpty()) append(line.text.ifEmpty { " " })
+                                else for (cue in line.cues) {
+                                    val shade = if (cue.atMs > at) Ink.Glow.copy(alpha = .38f)
+                                        else if (cue.endMs != null && at >= cue.endMs) Ink.Glow.copy(alpha = .8f)
+                                        else Ink.Glow
+                                    withStyle(SpanStyle(color = shade)) { append(cue.text) }
+                                }
+                            }
+                            Column {
+                            Text(words, Modifier.fillMaxWidth().clickable(remember { MutableInteractionSource() }, null) { shell.player.seek((line.atMs - offset).coerceAtLeast(0)) }.graphicsLayer { transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, .5f); scaleX = size; scaleY = size }.padding(vertical = 8.dp), color, style = Type.Lyric)
+                            latin.getOrNull(i)?.let { text ->
+                                Text(text, Modifier.fillMaxWidth().clickable { shell.player.seek((line.atMs - offset).coerceAtLeast(0)) }
+                                    .padding(bottom = 10.dp), color, style = Type.Lit)
+                            }
+                            }
+                        }
                     }
                 }
             }
         }
-        else -> LazyColumn(contentPadding = PaddingValues(16.dp)) { item { Text(lyrics.plain.orEmpty(), color = Ink.Glow, style = Type.Lit.copy(lineHeight = Type.Lit.lineHeight * 1.25f)) } }
+        else -> {
+            val lines = remember(lyrics) { lyrics.plain.orEmpty().lines() }
+            val latin = romanised(settings.latinLyrics, lyrics) { lines }
+            LazyColumn(contentPadding = PaddingValues(16.dp)) {
+                items(lines.size) { i ->
+                    Text(lines[i], color = Ink.Glow, style = Type.Lit.copy(lineHeight = Type.Lit.lineHeight * 1.25f))
+                    latin.getOrNull(i)?.let { Text(it, Modifier.padding(bottom = 8.dp), Ink.GlowSoft, style = Type.Lit) }
+                }
+            }
+        }
     }
 }
 
@@ -718,28 +827,49 @@ private fun Lyrics() {
 private fun Queue() {
     val shell = LocalShell.current
     val queue = shell.player.queue.watch(shell.player.queue.value)
+    val pins = shell.player.pins.watch(shell.player.pins.value)
+    val undo = shell.player.canUndo.watch(false)
     val now = shell.player.now.watch(shell.player.now.value)
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("${now.index + 1} of ${queue.size}", Modifier.weight(1f), Ink.GlowSoft, style = Type.Lit)
-            Text("Clear upcoming", Modifier.clickable(role = Role.Button) { shell.player.clearUpcoming() }.padding(12.dp), Ink.Glow, style = Type.Figure)
+            val upcoming = now.index < queue.lastIndex
+            IconButton(R.drawable.ic_refresh_stats,"Replace unpinned songs from my library",tint=Ink.Glow,size=20.dp,enabled=upcoming) {
+                shell.act { shell.player.refreshUpcoming() }
+            }
+            IconButton(R.drawable.ic_undo, "Undo queue edit", tint = Ink.Glow, size = 20.dp, enabled = undo) { shell.player.undoQueueEdit() }
+            IconButton(R.drawable.ic_shuffle, "Reshuffle unpinned songs", tint = Ink.Glow, size = 22.dp, enabled = upcoming) { shell.player.reshuffle() }
+            Text("Clear", Modifier.clickable(enabled = upcoming, role = Role.Button, onClickLabel = "Clear upcoming songs") {
+                shell.player.clearUpcoming()
+            }.padding(12.dp), if (upcoming) Ink.Glow else Ink.GlowSoft, style = Type.Figure)
         }
+        val settings = shell.graph.prefs.settings.watch(shell.graph.prefs.settings.value)
+        val after = app.stratos.play.QueueOrder.afterGroup(queue, now.index, shell.player.links)
+        if (after > now.index + 1 && after < queue.size) Text("Skip linked group · Next: ${queue[after].title}",
+            Modifier.fillMaxWidth().clickable { shell.player.skipGroup() }.padding(Gutter), Ink.Glow, style = Type.Figure, maxLines = 1)
         LazyColumn(Modifier.weight(1f), rememberLazyListState((now.index - 1).coerceAtLeast(0)), PaddingValues(bottom = 10.dp)) {
             // Rows are keyed by position, so a drag keeps hold of its row while songs move through it.
             items(queue.size) { i ->
                 val track = queue[i]
                 TrackRow(track, showArt = false, number = i + 1, playing = i == now.index, trailing = {
+                    if (i > now.index) {
+                        val pinned = i in pins
+                        IconButton(if (pinned) R.drawable.ic_pin_fill else R.drawable.ic_pin,
+                            if (pinned) "Unpin ${track.title}" else "Pin ${track.title}",
+                            Modifier.size(38.dp, 48.dp), if (pinned) Ink.Glow else softColor, 18.dp) { shell.player.togglePin(i) }
+                    }
                     IconButton(R.drawable.ic_close, "Remove ${track.title}", Modifier.size(38.dp, 48.dp), softColor, 17.dp, enabled = i != now.index) { shell.player.remove(i) }
                     Box(
                         Modifier.size(38.dp, 48.dp).pointerInput(i) {
                             var from = i
                             var moved = 0f
                             val row = 60.dp.toPx()
-                            detectVerticalDragGestures(onDragStart = { from = i; moved = 0f }) { change, y ->
+                            detectVerticalDragGestures(onDragStart = { from = i; moved = 0f },
+                                onDragCancel = shell.player::endDrag, onDragEnd = shell.player::endDrag) { change, y ->
                                 change.consume()
                                 moved += y
                                 val step = if (moved > row / 2) 1 else if (moved < -row / 2) -1 else 0
-                                if (step != 0 && from + step in shell.player.queue.value.indices) { shell.player.move(from, from + step); from += step; moved -= step * row }
+                                if (step != 0 && from + step in shell.player.queue.value.indices) { shell.player.move(from, from + step, drag = true); from += step; moved -= step * row }
                             }
                         }.semantics {
                             contentDescription = "Reorder ${track.title}"

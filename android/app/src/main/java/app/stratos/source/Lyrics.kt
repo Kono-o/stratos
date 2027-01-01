@@ -1,19 +1,29 @@
 package app.stratos.source
 
 import app.stratos.data.LyricsRow
+import app.stratos.data.AppJson
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.Serializable
 import app.stratos.data.StratosDao
 import app.stratos.data.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonElement
 import kotlin.math.abs
 
-data class LyricLine(val atMs: Long, val text: String)
+@Serializable data class CachedLyrics(val libraries: List<String>, val result: Lyrics)
 
-data class Lyrics(
+@Serializable data class Lyrics(
     val lines: List<LyricLine>,
     val plain: String?,
     val instrumental: Boolean = false,
     val wordSync: Boolean = false,
+    val provider: String = "LRCLIB",
 ) {
     val synced get() = lines.isNotEmpty()
     val empty get() = !synced && plain == null && !instrumental
@@ -39,7 +49,7 @@ object Lrc {
         val words = line.replace(stamp, "").trim()
         stamp.findAll(line).map { m ->
             val (min, sec, frac) = m.destructured
-            LyricLine(min.toLong() * 60_000 + sec.toLong() * 1000 + (if (frac.isEmpty()) 0 else frac.padEnd(3, '0').toLong()), words)
+            TimedText.enhanced((min.toLongOrNull() ?: 0L).coerceAtMost(1440) * 60_000 + sec.toLong() * 1000 + (if (frac.isEmpty()) 0 else frac.padEnd(3, '0').toLong()), words)
         }.toList()
     }.sortedBy { it.atMs }
 
@@ -48,13 +58,48 @@ object Lrc {
 }
 
 /** Community lyrics from LRCLIB, kept on the device after the first lookup. */
-class LyricsSource(private val dao: StratosDao) {
-    suspend fun find(track: Track): Lyrics? {
-        dao.lyrics(track.id)?.let { return it.toLyrics() }
-        val title = cleanTitle(track.title)
+class LyricsSource(private val dao: StratosDao, private val privacy: app.stratos.data.PrivateListening, private val betterKey: () -> String) {
+    private val slots = Semaphore(3)
+
+    suspend fun find(track: Track, libraries: List<String>): Lyrics? = withContext(Dispatchers.IO) {
+        val generation = privacy.session.value.generation
+        val enabled = LyricProvider.entries.filter { it.name in libraries }
+        if (enabled.isEmpty()) return@withContext null
+        val keys = enabled.map { it.name }
+        val old = dao.lyrics(track.id)
+        val cached = old?.let { row ->
+            if (row.synced?.startsWith("stratos:") == true) {
+                runCatching { AppJson.decodeFromString<CachedLyrics>(row.synced.removePrefix("stratos:")) }.getOrNull()
+            } else row.toLyrics()?.let { CachedLyrics(listOf("LRCLIB"), it) }
+        }
+        if (cached?.libraries == keys) return@withContext cached.result
+        val responses = enabled.map { provider ->
+            async {
+                slots.withPermit {
+                    try {
+                        withTimeoutOrNull(7000) {
+                            val hit = if (provider == LyricProvider.LRCLIB) lrclib(track) else provider.lookup(track, betterKey())
+                            Result.success(hit?.copy(provider = provider.label))
+                        } ?: Result.failure(java.io.IOException("Lyrics library timed out"))
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { Result.failure(e) }
+                }
+            }
+        }.awaitAll()
+        val fallback = cached?.result?.takeIf { song -> enabled.any { it.label == song.provider } }
+        val selected = bestLyrics(responses.mapNotNull { it.getOrNull() } + listOfNotNull(fallback), track.durationMs)
+        if (selected == null && responses.all { it.isFailure }) throw responses.first().exceptionOrNull()!!
+        if (selected != null && (responses.none { it.isFailure } || selected.wordSync)) {
+            val payload = AppJson.encodeToString(CachedLyrics(keys, selected))
+            if (payload.length < 300_000 && privacy.canRecord(generation)) dao.putLyrics(LyricsRow(track.id, "stratos:$payload", null, old?.offsetMs ?: 0L))
+        }
+        selected
+    }
+
+    private suspend fun lrclib(track: Track): Lyrics? {
         val errors = mutableListOf<Throwable>()
         var answered = false
-        for ((name, artist) in queries(track, title)) {
+        for ((name, artist) in queries(track)) {
             val results = try {
                 Http.json(url("https://lrclib.net/api/search", "track_name" to name, "artist_name" to artist.takeIf { it.isNotBlank() }))
             } catch (e: CancellationException) {
@@ -75,7 +120,6 @@ class LyricsSource(private val dao: StratosDao) {
                 instrumental = hit.instrumental.takeIf { hit.synced == null && hit.plain == null },
                 hasWordSync = hit.hasWordSync.takeIf { hit.synced != null },
             )
-            dao.putLyrics(row)
             return row.toLyrics()
         }
         // If every lookup failed, report it; an empty answer from LRCLIB just means there are no lyrics.
@@ -87,10 +131,12 @@ class LyricsSource(private val dao: StratosDao) {
      * Queries to try, best first. "Artist - Song" uploads are flipped, featured artists dropped from the
      * title, and a remaster note removed so the original entry can be found.
      */
-    private fun queries(track: Track, title: String): List<Pair<String, String>> {
-        val artist = track.artist.trim().removeSuffix(" - Topic").trim().takeIf { it.isNotBlank() && !Match.isUnknownArtist(it) }.orEmpty()
+    private fun queries(track: Track): List<Pair<String, String>> {
+        val hints = Hints.of(track)
+        val title = hints.title
+        val artists = hints.searchArtists.map { it.trim() }.filter { it.isNotBlank() && !Match.isUnknownArtist(it) }.take(2)
         val out = mutableListOf<Pair<String, String>>()
-        if (artist.isNotEmpty()) out += title to artist
+        for (artist in artists) out += title to artist
         out += title to ""
         val parts = title.split(Regex("""\s[-–—]\s"""), limit = 2)
         if (parts.size == 2) {
@@ -101,25 +147,25 @@ class LyricsSource(private val dao: StratosDao) {
             }
         }
         val noFeat = title.replace(Regex("""(?i)\s*[(\[]?\s*(feat\.?|ft\.?|featuring)\s+[^)\]]+[)\]]?"""), "").trim()
-        if (noFeat.isNotBlank() && noFeat != title) out += noFeat to artist
+        if (noFeat.isNotBlank() && noFeat != title) out += noFeat to artists.firstOrNull().orEmpty()
         val noRemaster = title.replace(Regex("""(?i)\s*[(\[]\s*(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?\s*[)\]]"""), "").trim()
-        if (noRemaster.isNotBlank() && noRemaster != title) out += noRemaster to artist
+        if (noRemaster.isNotBlank() && noRemaster != title) out += noRemaster to artists.firstOrNull().orEmpty()
         return out.filter { it.first.isNotBlank() }.distinct().take(5)
     }
 
     private fun LyricsRow.toLyrics(): Lyrics? {
         val lines = synced?.let(Lrc::parse).orEmpty()
         val none = lines.isEmpty() && plain == null && instrumental != true
-        return if (none) null else Lyrics(lines, plain, instrumental == true, hasWordSync == true)
+        return if (none) null else Lyrics(lines, plain, instrumental == true, lines.any { it.cues.isNotEmpty() })
     }
 
     companion object {
         private val UPLOAD_BRACKET = Regex(
-            """\s*[(\[](?:official(?:\s+(?:music\s+)?(?:video|audio|lyric\s+video))?|lyrics?|audio|video|visuali[sz]er|free download|out now|hd|hq|4k|m/v|feat\.?|ft\.?|featuring)[^)\]]*[)\]]""",
+            """\s*[(\[]\s*(?:official(?:\s+(?:music|lyric|lyrics)?\s*(?:video|audio))?|music\s+video|lyric(?:s)?\s+video|lyrics?|audio|video|visuali[sz]er|free download|out now|hd|hq|4k|1080p|720p|m/v|mv|explicit|clean(?:\s+version)?|remaster(?:ed)?(?:\s+\d{4})?|\d{4}\s+remaster(?:ed)?|feat\.?|ft\.?|featuring)[^)\]]*[)\]]""",
             RegexOption.IGNORE_CASE,
         )
         private val UPLOAD_TAIL = Regex(
-            """\s*[-–—]\s*(?:official\s+)?(?:music\s+)?(?:video|audio|lyrics?|visuali[sz]er)\s*$""",
+            """\s*[-–—]\s*(?:official\s+)?(?:(?:music|lyric|lyrics?)\s+)?(?:video|audio|lyrics?|visuali[sz]er)\s*$""",
             RegexOption.IGNORE_CASE,
         )
 
@@ -191,6 +237,20 @@ class LyricsSource(private val dao: StratosDao) {
                 titleScore(hit) >= 0.8 && (!knownArtist || artistScore(hit) >= 0.5)
             }
             return best(false, { withWords(it) && strong(it) }) ?: best(false, instrumentalStrong)
+        }
+    }
+}
+
+
+internal fun bestLyrics(options: List<Lyrics>, duration: Long): Lyrics? {
+    val valid = options.filter { !it.empty && (duration <= 0 || (it.lines.lastOrNull()?.atMs ?: 0L) <= duration + 8000) }
+    val longest = valid.maxOfOrNull { it.lines.sumOf { line -> line.text.length } } ?: return null
+    return valid.maxByOrNull { hit ->
+        val coverage = hit.lines.sumOf { it.text.length }.toDouble() / longest.coerceAtLeast(1)
+        when {
+            hit.instrumental -> 0.0
+            !hit.synced -> 1.0
+            else -> 2.0 + coverage + if (hit.wordSync && coverage >= .65) 1.0 else 0.0
         }
     }
 }

@@ -48,7 +48,7 @@ fun UpdateSheet() {
                     release.notes.take(8).forEach { Text(it, style = Type.Body) }
                 }
                 update.problem?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Ink.Needle, style = Type.Body) }
-                Action(if (update.problem == null) "Update" else "Try again", Modifier.fillMaxWidth(), onClick = updates::start)
+                Action(if (update.problem != null) "Try again" else if (update.ready) "Install now" else "Update", Modifier.fillMaxWidth(), onClick = updates::start)
                 Action("Not now", Modifier.fillMaxWidth(), primary = false, onClick = updates::dismiss)
             } else {
                 Progress(update)

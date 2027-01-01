@@ -1,8 +1,10 @@
 package app.stratos.source
 
 import app.stratos.data.Album
+import app.stratos.data.Artist
 import app.stratos.data.AppJson
 import app.stratos.data.Track
+import app.stratos.data.withAlbumSlots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonArray
@@ -165,19 +167,163 @@ object YouTube {
 
     fun watchUrl(id: String) = "$SITE/watch?v=$id"
 
-    /** Searches YouTube for music videos. Only the video search is read; channels and playlists are skipped. */
-    suspend fun search(query: String, limit: Int = 15): List<Track> {
-        val q = query.trim()
-        if (q.isEmpty()) return emptyList()
-        val body = buildJsonObject {
-            web()
-            put("query", q)
-        }
-        val root = post("search", body, WEB_AGENT, "1", WEB_VERSION)
-        return parseSearch(root, limit).map { track(it.id, it.title, it.channel, it.seconds) }
+    val genres = listOf("Electronic", "Hip-Hop/Rap", "Lo-Fi", "Ambient", "House", "Techno",
+        "Drum & Bass", "Rock", "Alternative", "R&B/Soul", "Jazz", "Pop", "Metal", "Classical",
+        "Soundtrack", "World", "Hindi", "K-Pop")
+
+    private suspend fun filtered(query: String, filter: String) = musicPost("search", buildJsonObject {
+        music()
+        put("query", query.trim())
+        put("params", filter)
+    })
+
+    suspend fun search(query: String, limit: Int = 24): List<Track> =
+        if (query.isBlank()) emptyList() else parseSongs(filtered(query, "EgWKAQIIAWoMEA4QChADEAQQCRAF")).take(limit)
+
+    suspend fun episodes(query: String): List<Track> =
+        if (query.isBlank()) emptyList() else parseEpisodes(filtered(query, "EgWKAQJIAWoMEA4QChADEAQQCRAF"))
+
+    fun parseEpisodes(root: JsonElement): List<Track> = all(root, "musicResponsiveListItemRenderer").mapNotNull { row ->
+        val columns = row.columns()
+        val first = columns.firstOrNull() ?: return@mapNotNull null
+        val link = first["runs"].items.firstOrNull()?.get("navigationEndpoint")
+        val play = row["overlay"]["musicItemThumbnailOverlayRenderer"]["content"]["musicPlayButtonRenderer"]
+        val id = (play["playNavigationEndpoint"]["watchEndpoint"]["videoId"].text
+            ?: row["playlistItemData"]["videoId"].text ?: link["watchEndpoint"]["videoId"].text
+            ?: link["browseEndpoint"]["browseId"].text?.takeIf { it.startsWith("MPED") }?.drop(4))
+            ?.takeIf(::validId) ?: return@mapNotNull null
+        val title = runs(first).ifBlank { return@mapNotNull null }
+        val info = columns.drop(1).flatMap { it["runs"].items }
+        val showLink = info.firstOrNull { it.browseId()?.startsWith("MPSP") == true }
+        val show = showLink?.get("text").text
+            ?: info.firstOrNull { it.browseId()?.startsWith("UC") == true }?.get("text").text
+            ?: runs(columns.getOrNull(1)).substringAfterLast("•").trim()
+        val length = (info + row["fixedColumns"].items.flatMap { it["musicResponsiveListItemFixedColumnRenderer"]["text"]["runs"].items })
+            .mapNotNull { it["text"].text }.lastOrNull { ':' in it && seconds(it) != null }
+        Track("yt:$id", title, show.ifBlank { "Podcast" }, art = row.cover(),
+            durationMs = (seconds(length) ?: 0) * 1000, canSave = true, page = "$MUSIC/watch?v=$id",
+            releaseType = "Podcast episode", showId=showLink?.browseId(), metadataSource = "YouTube Music")
+    }.distinctBy { it.id }.take(30)
+
+    suspend fun show(key:String,name:String):List<Track> {
+        require(key.matches(Regex("MPSP[A-Za-z0-9_-]{1,120}")))
+        return parseShow(browse(key),key,name)
     }
 
-    /** Albums, EPs and singles that YouTube Music has for [query]. */
+    internal fun parseShow(root:JsonElement,key:String,name:String):List<Track> {
+        val rows=all(root,"musicMultiRowListItemRenderer").mapNotNull { row ->
+            val play=row["overlay"]["musicItemThumbnailOverlayRenderer"]["content"]["musicPlayButtonRenderer"]
+            val id=(play["playNavigationEndpoint"]["watchEndpoint"]["videoId"].text
+                ?: row["navigationEndpoint"]["watchEndpoint"]["videoId"].text
+                ?: row["onTap"]["watchEndpoint"]["videoId"].text
+                ?: row.browseId()?.takeIf { it.startsWith("MPED") }?.drop(4))?.takeIf(::validId) ?: return@mapNotNull null
+            val title=runs(row["title"]).ifBlank { return@mapNotNull null }
+            val duration=(seconds(runs(row["playbackProgress"]["musicPlaybackProgressRenderer"]["durationText"])) ?: 0L)*1000
+            Track("yt:$id",title,name,art=row.cover(),durationMs=duration,canSave=true,page="$MUSIC/watch?v=$id",
+                releaseType="Podcast episode",showId=key,metadataSource="YouTube Music",
+                chapters=app.stratos.data.chapters(runs(row["description"]),duration))
+        }
+        return rows.ifEmpty { parseEpisodes(root).filter { it.showId==key } }.distinctBy { it.id }.take(100)
+    }
+
+    suspend fun searchPlaylists(query: String) = parsePlaylists(filtered(query, "EgWKAQIoAWoMEA4QChADEAQQCRAF"))
+
+    fun parsePlaylists(root: JsonElement) = all(root, "musicResponsiveListItemRenderer").mapNotNull { row ->
+        val id = row.browseId()?.takeIf { it.startsWith("VL") && validPlaylistId(it.drop(2)) } ?: return@mapNotNull null
+        val columns = row.columns()
+        val title = runs(columns.firstOrNull()).ifBlank { return@mapNotNull null }
+        Album("yt:$id", title, runs(columns.getOrNull(1)).substringBefore("•").trim().ifBlank { "YouTube Music" },
+            art = row.cover(), isPlaylist = true)
+    }.distinctBy { it.id }.take(10)
+
+    suspend fun radio(seed: Track): List<Track> {
+        val id = seed.id.removePrefix("yt:")
+        require(seed.id.startsWith("yt:") && validId(id))
+        val root = musicPost("next", buildJsonObject {
+            music()
+            put("videoId", id)
+            put("playlistId", "RDAMVM$id")
+            put("isAudioOnly", true)
+        })
+        return parseRadio(root).filterNot { it.id == seed.id }
+    }
+
+    fun parseRadio(root: JsonElement) = all(root, "playlistPanelVideoRenderer").mapNotNull { row ->
+        val id = row["videoId"].text?.takeIf(::validId) ?: return@mapNotNull null
+        val title = runs(row["title"]).ifBlank { return@mapNotNull null }
+        val credits = row["longBylineText"]["runs"].items
+        val album = credits.firstOrNull { it.browseId()?.startsWith("MPREb_") == true }
+        val artist = credits.firstOrNull { it.browseId()?.startsWith("UC") == true }
+        Track("yt:$id", title, runs(row["shortBylineText"]).ifBlank { artist?.get("text").text ?: "YouTube Music" },
+            artistId = artist?.browseId()?.let { "yt:$it" }, album = album?.get("text").text,
+            albumId = album?.browseId()?.let { "yt:$it" }, art = thumb(row["thumbnail"]["thumbnails"]),
+            durationMs = (seconds(runs(row["lengthText"])) ?: 0L) * 1000, canSave = true,
+            page = "$MUSIC/watch?v=$id", metadataSource = "YouTube Music")
+    }.distinctBy { it.id }
+
+    suspend fun searchArtists(query: String): List<Artist> =
+        parseArtists(filtered(query, "EgWKAQIgAWoMEA4QChADEAQQCRAF"))
+
+    private fun JsonElement.browseId() = this["navigationEndpoint"]["browseEndpoint"]["browseId"].text
+    private fun JsonElement.columns() = this["flexColumns"].items.map { it["musicResponsiveListItemFlexColumnRenderer"]["text"] }
+    private fun JsonElement.cover() = thumb(this["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"])
+    private fun JsonElement.artistRuns() = columns().drop(1).flatMap { it["runs"].items }
+        .filter { it.browseId()?.startsWith("UC") == true }
+
+    fun parseArtists(root: JsonElement) = all(root, "musicResponsiveListItemRenderer").mapNotNull { row ->
+        val id = row.browseId()?.takeIf { it.startsWith("UC") } ?: return@mapNotNull null
+        val name = runs(row.columns().firstOrNull()).ifBlank { return@mapNotNull null }
+        Artist("yt:$id", name, row.cover())
+    }.distinctBy { it.id }
+
+    fun parseSongs(root: JsonElement, owner: Artist? = null) = all(root, "musicResponsiveListItemRenderer").mapNotNull { row ->
+        val columns = row.columns()
+        val first = columns.firstOrNull() ?: return@mapNotNull null
+        val id = (row["playlistItemData"]["videoId"].text
+            ?: first["runs"].items.firstOrNull()?.get("navigationEndpoint")["watchEndpoint"]["videoId"].text)
+            ?.takeIf(::validId) ?: return@mapNotNull null
+        val title = runs(first).ifBlank { return@mapNotNull null }
+        val credits = row.artistRuns()
+        val info = columns.drop(1).flatMap { it["runs"].items }
+        val release = info.firstOrNull { it.browseId()?.startsWith("MPREb_") == true }
+        val artist = credits.mapNotNull { it["text"].text }.distinct().joinToString(", ")
+            .ifBlank { owner?.name ?: runs(columns.getOrNull(1)).substringBefore("•").trim() }
+        val length = (info + row["fixedColumns"].items.flatMap { it["musicResponsiveListItemFixedColumnRenderer"]["text"]["runs"].items })
+            .mapNotNull { it["text"].text }.lastOrNull { ':' in it && seconds(it) != null }
+        Track("yt:$id", title, artist.ifBlank { "YouTube Music" },
+            artistId = credits.firstOrNull()?.browseId()?.let { "yt:$it" } ?: owner?.id,
+            album = release?.get("text").text, albumId = release?.browseId()?.let { "yt:$it" },
+            art = row.cover(), durationMs = (seconds(length) ?: 0) * 1000, canSave = true,
+            page = "$MUSIC/watch?v=$id", metadataSource = "YouTube Music")
+    }.distinctBy { it.id }
+
+    private suspend fun browse(id: String) = musicPost("browse", buildJsonObject { music(); put("browseId", id) })
+
+    fun releaseCards(root: JsonElement, owner: Artist? = null) = all(root, "musicTwoRowItemRenderer").mapNotNull { card ->
+        val key = card.browseId()?.takeIf { it.startsWith("MPREb_") } ?: return@mapNotNull null
+        val title = runs(card["title"]).ifBlank { return@mapNotNull null }
+        val sub = card["subtitle"]["runs"].items
+        val credit = sub.firstOrNull { it.browseId()?.startsWith("UC") == true }
+        Album("yt:$key", title, credit?.get("text").text ?: owner?.name ?: runs(card["subtitle"]).substringAfterLast("•").trim(),
+            credit?.browseId()?.let { "yt:$it" } ?: owner?.id,
+            thumb(card["thumbnailRenderer"]["musicThumbnailRenderer"]["thumbnail"]["thumbnails"]),
+            sub.mapNotNull { it["text"].text }.firstOrNull(YEAR::matches))
+    }.distinctBy { it.id }
+
+    suspend fun releases() = releaseCards(browse("FEmusic_new_releases_albums"))
+
+    suspend fun artist(id: String): ArtistPage {
+        require(id.startsWith("UC"))
+        val root = browse(id)
+        val header = all(root, "musicImmersiveHeaderRenderer").firstOrNull()
+            ?: all(root, "musicVisualHeaderRenderer").firstOrNull()
+            ?: all(root, "musicHeaderRenderer").firstOrNull() ?: error("Artist unavailable")
+        val name = runs(header["title"]).ifBlank { error("Artist unavailable") }
+        val image = all(header, "thumbnails").firstNotNullOfOrNull(::thumb)
+        val artist = Artist("yt:$id", name, image, image, runs(header["description"]).ifBlank { null })
+        return ArtistPage(artist, parseSongs(root, artist), releaseCards(root, artist))
+    }
+
     suspend fun searchAlbums(query: String, limit: Int = 10): List<Album> {
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
@@ -204,7 +350,7 @@ object YouTube {
                 val year = parts.firstOrNull { YEAR.matches(it) }
                 val artist = parts.filter { it != year && it.lowercase() !in kinds }.joinToString(", ")
                 val art = thumb(item["thumbnail"]?.get("musicThumbnailRenderer")?.get("thumbnail")?.get("thumbnails"))
-                found += Album("yt:$id", title, artist.ifBlank { "YouTube" }, art = art, year = year)
+                found += Album("yt:$id", title, artist.ifBlank { "YouTube" }, item.artistRuns().firstOrNull()?.browseId()?.let { "yt:$it" }, art, year)
             }
         }
         return found.distinctBy { it.id }.take(limit)
@@ -227,7 +373,8 @@ object YouTube {
         val year = subtitle.firstOrNull { YEAR.matches(it) }
         val kind = subtitle.firstOrNull { it.lowercase() in RELEASE_TYPES }?.lowercase()?.replaceFirstChar { it.uppercase() }
         val art = thumb(header["thumbnail"]?.get("musicThumbnailRenderer")?.get("thumbnail")?.get("thumbnails"))
-        val album = Album("yt:$id", title, artist, art = art, year = year)
+        val artistId = header["straplineTextOne"]["runs"].items.firstNotNullOfOrNull { it.browseId()?.takeIf { key -> key.startsWith("UC") } }
+        val album = Album("yt:$id", title, artist, artistId?.let { "yt:$it" }, art, year)
         val tracks = parseAlbumTracks(root, album, kind)
         if (tracks.isEmpty()) error("This album has no playable songs")
         return album to tracks
@@ -236,8 +383,9 @@ object YouTube {
     /** The song rows of an album page. Each row is a title, artist, play count, length and video id. */
     private val RELEASE_TYPES = setOf("album", "single", "ep", "compilation", "live", "soundtrack")
 
-    fun parseAlbumTracks(root: JsonElement, album: Album, releaseType: String? = null): List<Track> =
-        all(root, "musicResponsiveListItemRenderer").mapNotNull { row ->
+    fun parseAlbumTracks(root: JsonElement, album: Album, releaseType: String? = null): List<Track> {
+        val rows = all(root, "musicResponsiveListItemRenderer")
+        val tracks = rows.mapNotNull { row ->
             val columns = row["flexColumns"].items.map { runs(it["musicResponsiveListItemFlexColumnRenderer"]?.get("text")) }
             val title = columns.getOrNull(0).orEmpty()
             val videoId = row["playlistItemData"]?.get("videoId").text?.takeIf(::validId) ?: return@mapNotNull null
@@ -245,13 +393,18 @@ object YouTube {
             val artist = columns.getOrNull(1).orEmpty().substringBefore("•").trim().ifBlank { album.artist }
             val length = runs(row["fixedColumns"].items.firstOrNull()?.get("musicResponsiveListItemFixedColumnRenderer")?.get("text"))
             Track(
-                id = "yt:$videoId", title = title, artist = artist, album = album.title, albumId = album.id, art = album.art,
+                id = "yt:$videoId", title = title, artist = artist, artistId = row.artistRuns().firstOrNull()?.browseId()?.let { "yt:$it" } ?: album.artistId, album = album.title, albumId = album.id, art = album.art,
                 durationMs = (seconds(length) ?: 0L) * 1000, canSave = true, page = watchUrl(videoId),
                 albumArtist = album.artist.takeIf { it.isNotBlank() && it != "YouTube" },
                 releaseDate = album.year, releaseType = releaseType,
                 metadataSource = "YouTube" + (if (album.year != null) " Music" else ""),
             )
-        }.distinctBy { it.id }
+        }.distinctBy { it.id }.mapIndexed { index, track -> track.copy(trackNumber = index + 1) }
+
+        if (tracks.size != rows.size || all(root, "continuationItemRenderer").isNotEmpty() ||
+            all(root, "nextContinuationData").isNotEmpty()) return tracks
+        return tracks.withAlbumSlots(album.id)
+    }
 
     /** A playlist or album from an ordinary YouTube list link, read a page of songs at a time. */
     suspend fun playlist(id: String): Pair<Album, List<Track>> {
@@ -582,15 +735,23 @@ object YouTube {
         page = watchUrl(id),
     )
 
-    fun artistName(channel: String) = channel.trim().removeSuffix(" - Topic").trim().ifEmpty { "YouTube" }
+    fun artistName(channel: String) = Match.cleanChannel(channel).ifEmpty { "YouTube" }
 
-    /** Drops upload clutter like "(Official Video)" and a leading "Artist - " so the song's name is left. */
+    private val PREFIX = Regex("""^(.{1,60}?)\s*[-–—:]\s+(.+)$""")
+
+    /**
+     * Drops upload clutter like "(Official Video)" and a leading "Artist - " so the song's name is left.
+     * The artist before the dash is recognised even when the channel writes it differently, such as
+     * "DaftPunkVEVO" or "Daft Punk - Topic".
+     */
     fun cleanTitle(title: String, channel: String): String {
         var clean = LyricsSource.cleanTitle(title)
-        val artist = artistName(channel)
-        if (artist != "YouTube") {
-            val prefix = Regex("^" + Regex.escape(artist) + "\\s*[-–—:]\\s*", RegexOption.IGNORE_CASE)
-            clean = clean.replace(prefix, "")
+        if (artistName(channel) != "YouTube") {
+            val dash = PREFIX.find(clean)
+            if (dash != null) {
+                val head = dash.groupValues[1].trim()
+                if (Match.artistSim(head, channel) >= 0.88 && Match.versions(head).isEmpty()) clean = dash.groupValues[2].trim()
+            }
         }
         return clean.ifBlank { title }
     }

@@ -49,12 +49,20 @@ data class Track(
     val releaseMbid: String? = null,
     val trackNumber: Int? = null,
     val discNumber: Int? = null,
+    /** How many tracks the release has, when known. */
+    val trackCount: Int? = null,
+    /** How many discs the release has, when known. */
+    val discCount: Int? = null,
     /** Where the extra details came from, such as "MusicBrainz, iTunes". */
     val metadataSource: String? = null,
     /** When the extra details were last looked up, in epoch milliseconds. Zero means never. */
     val enrichedAt: Long = 0L,
+    val albumSlot: AlbumSlot? = null,
+    val showId: String? = null,
+    val chapters: List<Chapter> = emptyList(),
 ) {
     val source get() = sourceName(id)
+    val isEpisode get() = releaseType == "Podcast episode"
     val isLocal get() = id.startsWith("local:")
 
     /** The year the song or release came out, read from [releaseDate]. */
@@ -102,7 +110,7 @@ fun sourceName(id: String) = when (id.substringBefore(':')) {
     "audius" -> "Audius"
     "ia" -> "Internet Archive"
     "server" -> "Your server"
-    "yt" -> "YouTube"
+    "yt" -> "YouTube Music"
     "local" -> "This device"
     "link" -> "Link"
     else -> "Unknown"

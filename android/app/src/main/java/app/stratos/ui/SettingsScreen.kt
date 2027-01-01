@@ -54,10 +54,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import app.stratos.BuildConfig
-import app.stratos.data.Server
 import app.stratos.R
 import app.stratos.play.EqPresets
-import app.stratos.source.MusicServer
+import app.stratos.source.LyricProvider
 import coil3.SingletonImageLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -71,7 +70,7 @@ private fun Group(title: String? = null, content: @Composable ColumnScope.() -> 
     Panel(content = content)
 }
 
-private fun LazyListScope.title(text: String, detail: String? = null) = item("title") {
+internal fun LazyListScope.title(text: String, detail: String? = null) = item("title") {
     Text(text, Modifier.padding(horizontal = Gutter).semantics { heading() }, style = Type.Page)
     if (detail != null) Text(detail, Modifier.padding(horizontal = Gutter).padding(top = 6.dp), Ink.Soft, style = Type.Body)
 }
@@ -83,10 +82,22 @@ fun SettingsScreen(padding: PaddingValues) {
     val s = shell.graph.prefs.settings.watch(shell.graph.prefs.settings.value)
     val session = shell.cloud.session.watch(shell.cloud.session.value)
     fun browse(address: String) = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, address.toUri())) }
-    val sources = listOfNotNull("YouTube".takeIf { s.youtube }, "Audius".takeIf { s.audius }, "Internet Archive".takeIf { s.archive }, "your server".takeIf { s.server != null })
+
 
     Page("Settings", padding) {
         title("Settings")
+        item("private") {
+            val privacy = shell.graph.prefs.privacy
+            val mode = privacy.session.watch(privacy.session.value)
+            Group {
+                SettingRow("Offline mode", "Use saved music and pause network requests, downloads and sync", s.offlineMode) {
+                    shell.graph.setOffline(!s.offlineMode)
+                }
+                SettingRow("Incognito", "Pause listening and search history until you turn this off or the app process ends. The queue won’t be saved. Likes, downloads and messages still work. Providers still receive requests.", mode.active) {
+                    shell.setPrivate(!mode.active)
+                }
+            }
+        }
         item("account") {
             Group {
                 if (session == null) SettingRow("Sign in or create an account", "Keep your library on every phone", icon = R.drawable.ic_person) { shell.go(AccountRoute) }
@@ -104,12 +115,15 @@ fun SettingsScreen(padding: PaddingValues) {
             Group {
                 SettingRow("Look", "${(Modes.firstOrNull { it.first == s.mode } ?: Modes.first()).second}, ${shade(s.colour).name}", icon = R.drawable.ic_palette) { shell.go(LookRoute) }
                 SettingRow("Sound", if (s.eqOn) "Equaliser on" + (EqPresets.entries.firstOrNull { it.value == s.eq }?.let { ", ${it.key.lowercase()}" } ?: "") else "Equaliser off", icon = R.drawable.ic_tune) { shell.go(SoundRoute) }
-                SettingRow("Music sources", if (sources.isEmpty()) "None switched on" else sources.joinToString(", "), icon = R.drawable.ic_dns) { shell.go(SourcesRoute) }
+                SettingRow("YouTube Music", "Music catalogue and lyrics libraries", icon = R.drawable.ic_dns) { shell.go(SourcesRoute) }
                 SettingRow("Storage and privacy", if (s.wifiOnly) "Saves songs over Wi-Fi only" else "Saves songs over any connection", icon = R.drawable.ic_download) { shell.go(StorageRoute) }
             }
         }
         item("about") {
             Group("About") {
+                SettingRow("Preload updates", "Download verified updates on unmetered networks. You choose when to install.", s.prefetchUpdates) {
+                    shell.graph.prefs.update { it.copy(prefetchUpdates = !it.prefetchUpdates) }
+                }
                 SettingRow("Check for updates", "You have version ${BuildConfig.VERSION_NAME}") {
                     shell.act { if (!shell.graph.updates.check()) shell.graph.say("You have the latest version") }
                 }
@@ -212,12 +226,86 @@ fun SoundScreen(padding: PaddingValues) {
     Page("Sound", padding) {
         title("Sound")
         item("eq") { Panel(Modifier.padding(top = 14.dp)) { EqPanel(Modifier.fillMaxWidth().height(330.dp).padding(14.dp)) } }
+        item("profiles") {
+            Group("Sound profiles") {
+                val names=listOf("Headphones","Speakers","Car")
+                var profile by remember { mutableStateOf(0) }
+                val name=names[profile]
+                Tabs(names,profile){profile=it}
+                s.soundProfiles[name]?.let { saved ->
+                    SettingRow("Apply $name","Restore EQ, gain, balance, mono and crossfeed") {
+                        prefs.update { saved.applyTo(it) }
+                    }
+                }
+                SettingRow(if(name in s.soundProfiles) "Update $name" else "Save as $name","Store current sound settings on this device") {
+                    prefs.update { it.copy(soundProfiles=it.soundProfiles+(name to app.stratos.data.SoundProfile.capture(it))) }
+                    shell.graph.say("Saved $name")
+                }
+            }
+        }
+        item("channels") {
+            Group("Output") {
+                val signal=shell.player.signal.watch("")
+                if(signal.isNotBlank()) Text("Source · $signal", Modifier.padding(Gutter),style=Type.Small)
+                CastOutput()
+                SettingRow("System audio output", "Bluetooth, wired and available network routes") {
+                    shell.player.chooseOutput()
+                }
+                Text("Crossfade · ${s.crossfade}s",Modifier.padding(Gutter),style=Type.Body)
+                val seconds = listOf(0,2,4,6,8,10)
+                Tabs(seconds.map { if(it==0)"Off" else "${it}s" },seconds.indexOf(s.crossfade).coerceAtLeast(0)) { i ->
+                    prefs.update { it.copy(crossfade=seconds[i]) }
+                }
+                Text("Keeps albums, linked pairs and spoken episodes intact.",Modifier.padding(Gutter),style=Type.Small,color=Ink.Soft)
+                Text("Preamp · ${s.preampDb} dB", Modifier.padding(Gutter), style = Type.Body)
+                val gains = listOf(-12, -9, -6, -3, 0)
+                Tabs(gains.map { "$it dB" }, gains.indexOf(s.preampDb).coerceAtLeast(0)) { i ->
+                    prefs.update { it.copy(preampDb = gains[i]) }
+                }
+                Text("Balance", Modifier.padding(Gutter), style = Type.Body)
+                val positions = listOf(-100, -50, -25, 0, 25, 50, 100)
+                Tabs(listOf("Left", "L 50", "L 25", "Center", "R 25", "R 50", "Right"), positions.indexOf(s.balance).coerceAtLeast(0)) { i ->
+                    prefs.update { it.copy(balance = positions[i]) }
+                }
+                SettingRow("Mono", "Combine left and right channels before applying balance", s.mono) {
+                    prefs.update { it.copy(mono = !it.mono) }
+                }
+                if (!s.mono) {
+                    Text("Headphone crossfeed", Modifier.padding(Gutter), style = Type.Body)
+                    Tabs(listOf("Off", "Light", "Medium", "Strong"), (s.crossfeed / 10).coerceIn(0, 3)) { i ->
+                        prefs.update { it.copy(crossfeed = i * 10) }
+                    }
+                }
+                SettingRow("Reset output", "Restore stereo, centered balance and 0 dB preamp. Keep the equaliser.") {
+                    prefs.update { it.copy(preampDb = 0, mono = false, balance = 0, crossfeed = 0) }
+                }
+            }
+        }
+        item("sequence") {
+            Group("Queue order") {
+                SettingRow("Balanced shuffle", "Spread artists apart when possible. Turn off for random shuffle.", s.balancedShuffle) {
+                    prefs.update { it.copy(balancedShuffle = !it.balancedShuffle) }
+                }
+                if (s.balancedShuffle) {
+                    Text("Artist spacing · songs between repeats when possible", Modifier.padding(Gutter), style = Type.Small)
+                    Tabs((1..5).map { "$it" }, s.artistSpacing.coerceIn(1, 5) - 1) { i ->
+                        prefs.update { it.copy(artistSpacing = i + 1) }
+                    }
+                }
+                SettingRow("Keep linked songs together", "Use Linked songs in a song’s menu to set the order. Applies to new queues and shuffles.", s.linkedPlayback) {
+                    prefs.update { it.copy(linkedPlayback = !it.linkedPlayback) }
+                }
+            }
+        }
         item("more") {
             Group {
                 SettingRow("Skip silence", "Jumps over quiet gaps in and between songs", s.skipSilence) { prefs.update { it.copy(skipSilence = !it.skipSilence) } }
                 SettingRow("Sleep timer", if (sleep == null) "Off" else "${span(sleep - System.currentTimeMillis() + 59_000)} left") { shell.sheet = Sheet.Sleep }
-                SettingRow("Look up lyrics", "Sends the title and artist to LRCLIB", s.lyrics) { prefs.update { it.copy(lyrics = !it.lyrics) } }
-                SettingRow("Fetch song details", "Genres, release dates, credits and artwork from MusicBrainz and iTunes", s.metadata) { prefs.update { it.copy(metadata = !it.metadata) } }
+                SettingRow("Look up lyrics", "Choose libraries in YouTube Music settings", s.lyrics) { prefs.update { it.copy(lyrics = !it.lyrics) } }
+                if (android.os.Build.VERSION.SDK_INT >= 29) SettingRow("Romanised lyrics", "Show Latin letters below supported scripts. Converted on this device.", s.latinLyrics) {
+                    prefs.update { it.copy(latinLyrics = !it.latinLyrics) }
+                }
+                SettingRow("Fetch song details", "Genres, release dates, credits and artwork, looked up as songs play", s.metadata) { prefs.update { it.copy(metadata = !it.metadata) } }
             }
         }
     }
@@ -228,25 +316,38 @@ fun SourcesScreen(padding: PaddingValues) {
     val shell = LocalShell.current
     val prefs = shell.graph.prefs
     val s = prefs.settings.watch(prefs.settings.value)
-    var server by remember { mutableStateOf(false) }
-    Page("Music sources", padding) {
-        title("Music sources", "Search and Home use everything that's switched on.")
-        item("catalogues") {
+    Page("YouTube Music", padding) {
+        title("YouTube Music", "Songs, artists and albums come from YouTube Music.")
+        item("link") {
             Group {
-                SettingRow("YouTube", "Songs, albums and playlists from YouTube, on your phone", s.youtube) { prefs.update { it.copy(youtube = !it.youtube) } }
-                SettingRow("Audius", "Artists post their own music here to stream", s.audius) { prefs.update { it.copy(audius = !it.audius) } }
-                SettingRow("Internet Archive", "Netlabel releases and live concerts; open-licence releases can be saved", s.archive) { prefs.update { it.copy(archive = !it.archive) } }
+                SettingRow("Add from a link", "Song, album or playlist", icon = R.drawable.ic_link) { shell.sheet = Sheet.Link() }
             }
         }
-        item("own") {
-            Group("Your own music") {
-                SettingRow("Import audio files", "Copies them into Stratos so they always work offline", icon = R.drawable.ic_upload_file) { shell.importFiles() }
-                SettingRow("Music server", s.server?.let { "${it.user} at ${it.url.substringAfter("://")}" } ?: "Navidrome, Funkwhale and other Subsonic servers", icon = R.drawable.ic_dns) { server = true }
-                SettingRow("Add from a link", "A YouTube video, album or playlist link, or a recording published under an open licence", icon = R.drawable.ic_link) { shell.sheet = Sheet.Link() }
+        item("libraries") {
+            Group("Lyrics libraries") {
+                SettingRow("Look up lyrics", "Enabled libraries receive song details when you open lyrics or Song info.", s.lyrics) {
+                    prefs.update { it.copy(lyrics = !it.lyrics) }
+                }
+                if (s.lyrics) LyricProvider.entries.forEach { source ->
+                    SettingRow(source.label, source.detail, source.name in s.lyricLibraries) {
+                        prefs.update { current ->
+                            val chosen = current.lyricLibraries
+                            current.copy(lyricLibraries = if (source.name in chosen) chosen - source.name else chosen + source.name)
+                        }
+                    }
+                    if (source == LyricProvider.BETTER && source.name in s.lyricLibraries) {
+                        var key by remember { mutableStateOf(prefs.betterLyricsKey) }
+                        Field(key, { key = it }, "Optional BetterLyrics API key", Modifier.padding(horizontal = 14.dp),
+                            transform = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                        SettingRow("Save key", "Stored on this device. Save an empty field to remove it.") {
+                            prefs.betterLyricsKey = key
+                            shell.graph.say(if (key.isBlank()) "Key removed" else "Key saved")
+                        }
+                    }
+                }
             }
         }
     }
-    if (server) ServerSheet(s.server) { server = false }
 }
 
 @Composable
@@ -257,6 +358,7 @@ fun StorageScreen(padding: PaddingValues) {
     val s = prefs.settings.watch(prefs.settings.value)
     val saved = shell.library.keep("downloads") { shell.library.downloads }.watch(null).orEmpty().filter { it.state == "done" }
     var ask by remember { mutableStateOf(Ask.None) }
+    var scanning by remember { mutableStateOf(false) }
     var pictures by remember { mutableLongStateOf(0L) }
     LaunchedEffect(Unit) { pictures = withContext(Dispatchers.IO) { SingletonImageLoader.get(context).diskCache?.size ?: 0L } }
     Page("Storage and privacy", padding) {
@@ -265,15 +367,35 @@ fun StorageScreen(padding: PaddingValues) {
         item("rows") {
             Group {
                 SettingRow("Offline songs", count(saved.size, "song")) { shell.libraryTab = 4; shell.go(LibraryRoute) }
-                SettingRow("Save over Wi-Fi only", "Offline copies wait until you're on Wi-Fi", s.wifiOnly) { prefs.update { it.copy(wifiOnly = !it.wifiOnly) } }
+                SettingRow(if (scanning) "Checking files…" else "Check offline files", "Find missing or incomplete copies without downloading anything") {
+                    if (!scanning) {
+                        scanning = true
+                        shell.act {
+                            try {
+                                val missing = shell.graph.downloads.checkOfflineFiles()
+                                shell.graph.say(if (missing == 0) "All offline files are available" else "${count(missing, "file")} unavailable. See Offline → Failed.")
+                            } finally { scanning = false }
+                        }
+                    }
+                }
+                Text("Download budget · Imported music is excluded",Modifier.padding(Gutter),style=Type.Small)
+                val limits=listOf(0,1,4,8,16,32)
+                Tabs(limits.map { if(it==0)"No limit" else "$it GiB" },limits.indexOf(s.downloadLimitGiB).coerceAtLeast(0)) { i ->
+                    prefs.update { it.copy(downloadLimitGiB=limits[i]) }
+                }
+                SettingRow("Save over Wi-Fi only", "Offline copies wait until you're on Wi-Fi", s.wifiOnly) { prefs.update { it.copy(wifiOnly = !it.wifiOnly) }; shell.graph.downloads.schedulePins() }
                 SettingRow("Clear stored pictures", "${megabytes(pictures)}. They download again when needed.") { ask = Ask.Pictures }
             }
         }
-        item("history") { Group("Listening history") { SettingRow("Clear listening history", "It only exists on this phone") { ask = Ask.History } } }
+        item("history") { Group("Listening history") {
+            SettingRow("Detailed listening history", "Keep skips, seeks, pauses and playback patterns on this device for your annual recap.", s.detailedHistory) {
+                prefs.update { it.copy(detailedHistory = !it.detailedHistory) }
+            }
+            SettingRow("Clear listening history", "It only exists on this phone") { ask = Ask.History } } }
     }
     val close = { ask = Ask.None }
     when (ask) {
-        Ask.History -> Confirm("Clear listening history?", "This also resets your listening time.", "Clear", close) { shell.act("History cleared") { shell.library.dao.clearPlays() } }
+        Ask.History -> Confirm("Clear listening history?", "This also resets your listening time and podcast progress.", "Clear", close) { shell.act("History cleared") { shell.library.clearHistory() } }
         Ask.Pictures -> Confirm("Clear stored pictures?", "Covers will need a connection to show again, including for offline songs.", "Clear", close) { shell.act("Pictures cleared") { withContext(Dispatchers.IO) { SingletonImageLoader.get(context).diskCache?.clear() }; pictures = 0 } }
         else -> Unit
     }
@@ -299,7 +421,21 @@ fun AccountScreen(padding: PaddingValues) {
             item("rows") {
                 Group {
                     SettingRow("Sync now", if (syncing) "Syncing" else "Your library syncs by itself as you change it") { shell.act("Your library is up to date") { shell.cloud.sync() } }
+                    var operation by remember { mutableStateOf<String?>(null) }
                     SettingRow("Your profile") { shell.go(ProfileRoute) }
+                    SettingRow("Save playback backup","Linked songs, collection options and recent podcast progress"){operation="Save"}
+                    SettingRow("Restore playback backup","Merge with this phone, keeping local options and newer progress"){operation="Restore"}
+                    SettingRow("Delete playback backup"){operation="Delete"}
+                    operation?.let { task ->
+                        val detail=when(task){
+                            "Save" -> "Replace your private account backup with settings, YouTube song groups and up to 500 podcast positions and bookmarks on this phone."
+                            "Restore" -> "Add missing settings and merge podcast progress from this account into this phone."
+                            else -> "Remove the account copy. Music and progress on this device stay here."
+                        }
+                        Confirm("$task playback backup?",detail,task,{operation=null}) {
+                            shell.act("Backup updated"){shell.cloud.playbackBackup(task)}
+                        }
+                    }
                     SettingRow("Blocked people") { ask = Ask.Blocked }
                 }
                 Group {
@@ -337,38 +473,5 @@ private fun Blocked(onClose: () -> Unit) {
         if (load is Load.Failed) Notice("Couldn't load this", load.message)
         if (people?.isEmpty() == true) Text("You haven't blocked anyone.", Modifier.padding(Gutter), Ink.Soft, style = Type.Body)
         people?.forEach { p -> SettingRow(p.name, "@${p.handle}. Tap to unblock.") { shell.act("Unblocked") { shell.cloud.block(p.handle, false); shell.reload("blocked") } } }
-    }
-}
-
-@Composable
-fun ServerSheet(current: Server?, onClose: () -> Unit) {
-    val shell = LocalShell.current
-    var address by remember { mutableStateOf(current?.url ?: "https://") }
-    var user by remember { mutableStateOf(current?.user.orEmpty()) }
-    var password by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var problem by remember { mutableStateOf<String?>(null) }
-    Bottom(onClose) {
-        Column(Modifier.padding(horizontal = Gutter), Arrangement.spacedBy(10.dp)) {
-            Text("Your music server", style = Type.Section)
-            Text("Stream a collection you host yourself. Your sign-in stays on this phone.", color = Ink.Soft, style = Type.Body)
-            Field(address, { address = it.trim() }, "Address", keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri))
-            Field(user, { user = it }, "Username", keyboard = KeyboardOptions(autoCorrectEnabled = false))
-            Field(password, { password = it }, "Password", keyboard = KeyboardOptions(keyboardType = KeyboardType.Password), transform = PasswordVisualTransformation())
-            if (address.startsWith("http://")) Text("This address isn't encrypted. Only use it on a network you trust.", color = Ink.Soft, style = Type.Small)
-            problem?.let { Text(it, style = Type.Body) }
-            Action(if (busy) "Connecting" else "Connect", Modifier.fillMaxWidth(), enabled = !busy && user.isNotBlank() && password.isNotBlank()) {
-                busy = true; problem = null
-                shell.scope.launchCatching({ problem = explain(it); busy = false }) {
-                    val server = Server(address.trimEnd('/'), user, password)
-                    MusicServer(server).check()
-                    shell.graph.prefs.update { it.copy(server = server) }
-                    shell.catalog.forgetServer(); shell.reload("server")
-                    shell.graph.say("Connected")
-                    onClose()
-                }
-            }
-            if (current != null) Action("Disconnect", Modifier.fillMaxWidth(), primary = false) { shell.graph.prefs.update { it.copy(server = null) }; shell.catalog.forgetServer(); onClose() }
-        }
     }
 }

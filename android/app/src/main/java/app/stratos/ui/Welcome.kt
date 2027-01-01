@@ -68,10 +68,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.stratos.R
-import app.stratos.source.Audius
-import app.stratos.source.attempt
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import app.stratos.source.YouTube
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
@@ -83,8 +80,12 @@ private const val STEPS = 4
 @Composable
 fun Welcome() {
     val shell = LocalShell.current
-    var step by rememberSaveable { mutableIntStateOf(0) }
-    fun finish() = shell.graph.prefs.update { it.copy(welcomed = true) }
+    val prefs = shell.graph.prefs
+    var step by rememberSaveable { mutableIntStateOf(prefs.settings.value.welcomeStep.coerceIn(0, STEPS - 1)) }
+    androidx.compose.runtime.LaunchedEffect(step) {
+        prefs.update { if (it.welcomed) it else it.copy(welcomeStep = step) }
+    }
+    fun finish() = shell.graph.prefs.update { it.copy(welcomed = true, welcomeStep = 0) }
     BackHandler(step > 0) { step-- }
     Box(Modifier.fillMaxSize().body().pointerInput(Unit) { detectTapGestures { } }) {
         AnimatedContent(step, Modifier.fillMaxSize(), transitionSpec = {
@@ -99,11 +100,11 @@ fun Welcome() {
                     Colours()
                 }
                 2 -> Genres { step = 3 }
-                else -> Step("Bring your own music", "Stratos already has plenty to play. Add your own too, now or later.", "Start listening", ::finish) {
+                else -> Step("Keep your library in sync", "Sign in to sync your favourites, or start listening without an account.", "Continue without an account", ::finish) {
                     Panel {
-                        SettingRow("Import audio files", "They're copied in, so they always work offline", icon = R.drawable.ic_upload_file) { shell.importFiles() }
-                        SettingRow("Connect a music server", "Navidrome, Funkwhale and other Subsonic servers", icon = R.drawable.ic_dns) { finish(); shell.go(SourcesRoute) }
-                        SettingRow("Sign in or create an account", "Keeps your library on every phone, and lets you follow friends", icon = R.drawable.ic_person) { finish(); shell.go(AuthRoute(true)) }
+                        SettingRow("Import audio files", "Choose songs from this device", icon = R.drawable.ic_add) { finish(); shell.importFiles() }
+                        SettingRow("Create account", "Choose a username and password", icon = R.drawable.ic_person) { finish(); shell.go(AuthRoute(true)) }
+                        SettingRow("Sign in", "Restore your playlists and favourites", icon = R.drawable.ic_person) { finish(); shell.go(AuthRoute(false)) }
                     }
                 }
             }
@@ -209,7 +210,7 @@ private fun Genres(onNext: () -> Unit) {
     val covers = genreCovers()
     Step("What do you like?", "Pick a few and Home will start with them.", if (chosen.isEmpty()) "Skip for now" else "Next", onNext) {
         Column(Modifier.padding(horizontal = Gutter - 4.dp), Arrangement.spacedBy(10.dp)) {
-            Audius.genres.chunked(3).forEach { row ->
+            YouTube.genres.chunked(3).forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     row.forEach { g ->
                         val on = g in chosen
@@ -224,11 +225,10 @@ private fun Genres(onNext: () -> Unit) {
     }
 }
 
-/** Each genre is fronted by the artwork of whatever leads its chart this week. */
+/** Share one set of cover thumbnails across onboarding and the search dial. */
 @Composable
 fun genreCovers(): Map<String, String?> {
     val shell = LocalShell.current
-    return load("genre covers", 6 * 3_600_000L) {
-        coroutineScope { Audius.genres.map { g -> async { g to attempt { shell.catalog.trending(g).firstNotNullOfOrNull { it.art } } } }.associate { it.await() } }
-    }.value.orEmpty()
+    val covers = load("albums") { shell.catalog.newAlbums() }.value.orEmpty().mapNotNull { it.art }
+    return YouTube.genres.zip(covers).toMap()
 }

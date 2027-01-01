@@ -34,13 +34,33 @@ data class PlayerState(
 const val TAPE = 120
 
 /** The app's side of the playback session. The queue here mirrors the player's, item for item. */
-class PlayerController(private val context: Context, private val scope: CoroutineScope, private val library: Library, prefs: Prefs, private val notify: (String) -> Unit) {
+class PlayerController(private val context: Context, private val scope: CoroutineScope, private val library: Library, private val prefs: Prefs, private val notify: (String) -> Unit) {
     private var controller: MediaController? = null
     private var waiting = mutableListOf<(MediaController) -> Unit>()
 
     private val saved = prefs.queue
+    @Volatile internal var offlineOnly = saved?.offlineOnly == true
+        private set
+    // Materialize the order so Media3, the visible queue and lock-screen controls agree.
+    internal var originalPositions = saved?.originalPositions?.takeIf { it.size == saved.tracks.size }
+        private set
+    private val pinned = MutableStateFlow(saved?.let { q -> q.pins.filter { it in q.tracks.indices }.toSet() }.orEmpty())
+    val pins: StateFlow<Set<Int>> = pinned
+    private val undo = QueueUndo()
+    private val undoState = MutableStateFlow(false)
+    val canUndo: StateFlow<Boolean> = undoState
+    private var dragging = false
+    private var saveJob: kotlinx.coroutines.Job? = null
+    private var queueVersion = 0L
+    internal var collection: String? = saved?.collection
+        private set
+    internal val links get() = prefs.settings.value.run {
+        if (collections[collection]?.linked ?: linkedPlayback) songGroups else emptyList()
+    }
+    private var playRequest: kotlinx.coroutines.Job? = null
+    val signal = MutableStateFlow("")
     val queue = MutableStateFlow(saved?.tracks.orEmpty())
-    private val state = MutableStateFlow(PlayerState(track = saved?.tracks?.getOrNull(saved.index), index = saved?.index ?: 0, durationMs = saved?.tracks?.getOrNull(saved.index)?.durationMs ?: 0))
+    private val state = MutableStateFlow(PlayerState(shuffle = originalPositions != null, track = saved?.tracks?.getOrNull(saved.index), index = saved?.index ?: 0, durationMs = saved?.tracks?.getOrNull(saved.index)?.durationMs ?: 0))
     val now: StateFlow<PlayerState> = state
     private val positionState = MutableStateFlow(saved?.positionMs ?: 0L)
     val position: StateFlow<Long> = positionState
@@ -91,6 +111,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = read(player)
         override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+            resetUndo()
             positionState.value = 0; tape.value = tapes[item?.mediaId] ?: FloatArray(TAPE)
             if (item?.mediaId != retryId) retryId = null
         }
@@ -101,9 +122,14 @@ class PlayerController(private val context: Context, private val scope: Coroutin
             val c = controller ?: return
             val id = c.currentMediaItem?.mediaId ?: state.value.track?.id
             val title = state.value.track?.title ?: "this track"
+            if (prefs.settings.value.offlineMode && !offlineOnly) {
+                c.pause()
+                notify("Offline mode is on. Choose a saved song.")
+                return
+            }
             // Stream addresses expire or get refused. Drop the saved one and give the same track a
             // second chance with a fresh lookup before treating it as a bad track.
-            if (id != null && !id.startsWith("local:") && retryId != id) {
+            if (!offlineOnly && id != null && !id.startsWith("local:") && retryId != id) {
                 retryId = id
                 try { StratosApp.graph.catalog.invalidate(id) } catch (_: Exception) { /* best effort; the retry still re-prepares */ }
                 scope.launch(Dispatchers.Main) {
@@ -122,7 +148,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
                 notify("Couldn't play $title. Skipping to the next track.")
                 c.seekToNextMediaItem(); c.prepare(); c.play()
             } else {
-                notify("Couldn't play $title. Check your connection and try again.")
+                notify(if (offlineOnly) "Offline copy unavailable for $title" else "Couldn't play $title. Check your connection and try again.")
                 failures = 0
             }
         }
@@ -134,33 +160,131 @@ class PlayerController(private val context: Context, private val scope: Coroutin
         state.update {
             it.copy(
                 track = track, index = p.currentMediaItemIndex, playing = p.playWhenReady && p.playbackState != Player.STATE_ENDED && p.playbackState != Player.STATE_IDLE,
-                buffering = p.playbackState == Player.STATE_BUFFERING && p.playWhenReady, shuffle = p.shuffleModeEnabled, repeat = p.repeatMode,
+                buffering = p.playbackState == Player.STATE_BUFFERING && p.playWhenReady, shuffle = originalPositions != null || p.shuffleModeEnabled, repeat = p.repeatMode,
                 durationMs = p.duration.takeIf { d -> d > 0 } ?: track?.durationMs ?: 0,
             )
         }
     }
 
-    fun play(tracks: List<Track>, index: Int = 0, shuffle: Boolean = false) {
+    internal fun stopStreaming() {
+        playRequest?.cancel()
+        if (!offlineOnly && state.value.track?.isLocal == false) controller?.pause()
+    }
+
+    fun play(tracks: List<Track>, index: Int = 0, shuffle: Boolean = false, offline: Boolean = false, collectionId: String? = null, playAll: Boolean = false) {
         if (tracks.isEmpty()) return
-        scope.launch(Dispatchers.Main) {
-            library.remember(tracks)
-            queue.value = tracks
+        val request = prefs.privacy.session.value
+        playRequest?.cancel()
+        playRequest = scope.launch(Dispatchers.Main) {
+            val settings = prefs.settings.value
+            val options = settings.collections[collectionId] ?: app.stratos.data.CollectionPlayback()
+            val groups = if (options.linked ?: settings.linkedPlayback) settings.songGroups else emptyList()
+            val savedOnly = offline || settings.offlineMode || options.offline
+            val shuffled = shuffle || (playAll && options.order != app.stratos.data.CollectionOrder.IN_ORDER)
+            val selected = if (savedOnly || options.skipExplicit) kotlinx.coroutines.withContext(Dispatchers.Default) {
+                options.eligible(tracks, if (savedOnly) library.dao.savedAudioIds().toHashSet() else null)
+            } else null
+            val startAt = if (playAll || shuffled) 0 else selected?.indexOf(index) ?: index
+            if (selected?.isEmpty() == true || startAt !in tracks.indices) {
+                notify(if (options.skipExplicit) "No matching song under these playback preferences" else "This song isn’t available offline")
+                return@launch
+            }
+            val available = selected?.map(tracks::get) ?: tracks
+            val order = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                if (prefs.privacy.canRecord(request.generation)) library.remember(available)
+                QueueOrder.plan(available, groups, shuffled, options.balanced(settings.balancedShuffle), spacing = settings.artistSpacing)
+            }
+            val ordered = order.map(available::get)
+            val start = if (shuffled || playAll) 0 else order.indexOf(startAt).coerceAtLeast(0)
+            val episode = ordered[start]
+            val resume = if (episode.isEpisode && !request.active) library.dao.episode(episode.id)?.resumeMs ?: 0L else 0L
+            if (prefs.privacy.session.value != request) return@launch
             session { c ->
-                c.shuffleModeEnabled = shuffle
-                c.setMediaItems(tracks.map { it.toMediaItem() }, if (shuffle) tracks.indices.random() else index, 0)
+                saveJob?.cancel()
+                resetUndo()
+                queueVersion++
+                collection = collectionId
+                offlineOnly = savedOnly
+                pinned.value = emptySet()
+                prefs.privacy.startedQueue(request)
+                originalPositions = order.takeIf { shuffled }
+                queue.value = ordered
+                c.shuffleModeEnabled = false
+                c.setMediaItems(ordered.map { it.toMediaItem() }, start, resume)
                 c.prepare(); c.play()
+                read(c)
             }
         }
     }
 
-    fun playNext(track: Track) = insert(listOf(track), (state.value.index + 1).coerceAtMost(queue.value.size))
-    fun enqueue(tracks: List<Track>) = insert(tracks, queue.value.size)
-    private fun insert(tracks: List<Track>, at: Int) {
+    internal fun acceptCarQueue(tracks: List<Track>, offline: Boolean, collectionId: String?) {
+        playRequest?.cancel()
+        saveJob?.cancel()
+        resetUndo()
+        queueVersion++
+        collection = collectionId
+        offlineOnly = offline
+        pinned.value = emptySet()
+        prefs.privacy.startedQueue(prefs.privacy.session.value)
+        originalPositions = null
+        queue.value = tracks
+    }
+
+    // Only an explicitly joined room may take over playback.
+    internal fun leaveRoom(id:String) {
+        if(collection=="room:$id") controller?.pause()
+    }
+
+    internal fun followRoom(room: app.stratos.cloud.Room) {
+        if (!room.live || !room.accepted || prefs.privacy.active || prefs.settings.value.offlineMode) return
+        val selected = room.tracks.firstOrNull { it.id == room.current }
+        if (selected == null && collection != "room:${room.id}") return
+        val generation = prefs.privacy.session.value
+        val account = prefs.session.value?.handle ?: return
+        if (account != room.owner && account != room.guest && room.members.none { it.handle==account && it.accepted }) return
+        val c = controller ?: return
+        if (selected == null) { c.pause(); return }
+        val key = "room:${room.id}"
+        if (collection != key || c.currentMediaItem?.mediaId != selected.id) {
+            val tracks = listOf(selected.track())
+            acceptCarQueue(tracks, false, key)
+            scope.launch { if (prefs.privacy.canRecord(generation.generation)) library.remember(tracks) }
+            c.repeatMode = Player.REPEAT_MODE_OFF
+            c.setMediaItem(tracks.single().toMediaItem(),room.position)
+            c.prepare()
+        } else if (c.playbackState != Player.STATE_BUFFERING && kotlin.math.abs(c.currentPosition-room.position) > 1500) c.seekTo(room.position)
+        c.playWhenReady = room.playing
+    }
+
+    fun chooseOutput() {
+        runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 34 && android.media.MediaRouter2.getInstance(context).showSystemOutputSwitcher()) return
+            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_SOUND_SETTINGS)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { notify("Open your phone’s sound settings to choose an output") }
+    }
+
+    fun playNext(track: Track) = insert(listOf(track), true)
+    fun enqueue(tracks: List<Track>) = insert(tracks, false)
+    private fun insert(tracks: List<Track>, next: Boolean) {
+        if (tracks.isEmpty()) return
         if (queue.value.isEmpty()) return play(tracks)
+        val version = queueVersion
         scope.launch(Dispatchers.Main) {
-            library.remember(tracks)
-            queue.update { it.toMutableList().apply { addAll(at, tracks) } }
-            session { it.addMediaItems(at, tracks.map { t -> t.toMediaItem() }) }
+            if ((offlineOnly || prefs.settings.value.offlineMode) && tracks.any { library.dao.download(it.id)?.state != "done" }) {
+                notify("This queue only plays offline copies. Save the song first.")
+                return@launch
+            }
+            if (!prefs.privacy.active) library.remember(tracks)
+            session { c ->
+                if (version != queueVersion) return@session
+                val before = snapshot(c) ?: return@session
+                val at = if (next) QueueOrder.afterGroup(before.tracks, before.current, links) else before.tracks.size
+                val additions = QueueOrder.plan(tracks, links, false, false).map(tracks::get)
+                applyEdit(c, before, before.insert(at, additions, next)) {
+                    c.addMediaItems(at, additions.map { it.toMediaItem() })
+                }
+            }
         }
     }
 
@@ -171,19 +295,108 @@ class PlayerController(private val context: Context, private val scope: Coroutin
         state.update { if (it.track?.id == track.id) it.copy(track = track) else it }
     }
 
-    fun move(from: Int, to: Int) {
-        if (from == to || to !in queue.value.indices) return
-        queue.update { it.toMutableList().apply { add(to, removeAt(from)) } }
-        session { it.moveMediaItem(from, to) }
+    fun resetUndo() {
+        undo.clear()
+        undoState.value = false
+        dragging = false
     }
-    fun remove(index: Int) {
-        queue.update { it.toMutableList().apply { removeAt(index) } }
-        session { it.removeMediaItem(index) }
+
+    private fun snapshot(c: MediaController): QueueEdit? {
+        val tracks = queue.value
+        val index = c.currentMediaItemIndex
+        if (tracks.size != c.mediaItemCount || index !in tracks.indices || tracks[index].id != c.currentMediaItem?.mediaId) return null
+        return QueueEdit(tracks, index, originalPositions, pinned.value)
+    }
+
+    private fun applyEdit(
+        c: MediaController, before: QueueEdit, after: QueueEdit, remember: Boolean = true,
+        send: (() -> Unit)? = null,
+    ) {
+        if (after == before) return
+        if (remember) undo.push(before)
+        undoState.value = undo.available
+        originalPositions = after.ranks
+        pinned.value = after.pins
+        queue.value = after.tracks
+        if (send != null) send() else {
+            // Keep the playing MediaItem in place, including its decoder and position.
+            val oldTail = before.tracks.drop(before.current + 1)
+            val newTail = after.tracks.drop(after.current + 1)
+            if (oldTail != newTail) c.replaceMediaItems(before.current + 1, before.tracks.size, newTail.map { it.toMediaItem() })
+            val prefix = after.tracks.take(after.current)
+            if (before.tracks.take(before.current) != prefix) {
+                c.replaceMediaItems(0, before.current, prefix.map { it.toMediaItem() })
+            }
+        }
+        read(c)
+        // Coalesce drag events. The service also checkpoints during playback and on pause.
+        saveJob?.cancel()
+        saveJob = scope.launch(Dispatchers.Main) {
+            delay(250)
+            val q = snapshot(c) ?: return@launch
+            prefs.queue = app.stratos.data.SavedQueue(q.tracks, q.current, c.currentPosition.coerceAtLeast(0), q.ranks, q.pins, offlineOnly, collection)
+        }
+    }
+
+    suspend fun refreshUpcoming() {
+        val c=controller ?: return
+        val before=snapshot(c) ?: return
+        val token=queueVersion
+        val settings=prefs.settings.value
+        val options=settings.collections[collection]
+        val local=offlineOnly || settings.offlineMode || prefs.privacy.active
+        val groups=links
+        val hidden=settings.hiddenPicks.toHashSet()
+        val seed=before.tracks[before.current]
+        val after=kotlinx.coroutines.withContext(Dispatchers.Default) {
+            val pool=library.discoveryPool().filter { !local || it.offline }.map { it.track }
+            val candidates=pool.filter { it.id !in hidden && (options?.skipExplicit!=true || it.explicit!=true) }
+                .shuffled().sortedByDescending { t ->
+                    (if(t.artist==seed.artist) 1 else 0)+(if(seed.genre!=null && t.genre==seed.genre) 2 else 0)
+                }
+            before.refresh(candidates,groups)
+        }
+        if(token!=queueVersion || snapshot(c)!=before || local!=(offlineOnly || prefs.settings.value.offlineMode || prefs.privacy.active))
+            return notify("Your queue changed. Try again.")
+        if(before==after) return notify("No other eligible songs in your library")
+        applyEdit(c,before,after)
+        notify("Refreshed from your library · Pinned and linked songs kept")
+    }
+
+    fun undoQueueEdit() = session { c ->
+        val before = snapshot(c) ?: return@session
+        val previous = undo.pop() ?: return@session
+        undoState.value = undo.available
+        if (previous.tracks[previous.current].id != before.tracks[before.current].id) {
+            resetUndo()
+            return@session
+        }
+        // A metadata lookup or local tag edit may have finished after the original edit.
+        val latest = before.tracks.associateBy { it.id }
+        val restored = previous.tracks.map { track -> latest[track.id]?.takeIf { it.enrichedAt > track.enrichedAt } ?: track }
+        applyEdit(c, before, previous.copy(tracks = restored), remember = false)
+    }
+
+    fun togglePin(index: Int) = session { c ->
+        val before = snapshot(c) ?: return@session
+        applyEdit(c, before, before.pin(index)) {}
+    }
+
+    fun endDrag() { dragging = false }
+    fun move(from: Int, to: Int, drag: Boolean = false) = session { c ->
+        val before = snapshot(c) ?: return@session
+        val after = before.move(from, to)
+        if (after == before) return@session
+        applyEdit(c, before, after, remember = !drag || !dragging) { c.moveMediaItem(from, to) }
+        dragging = drag
+    }
+    fun remove(index: Int) = session { c ->
+        val before = snapshot(c) ?: return@session
+        applyEdit(c, before, before.remove(index)) { c.removeMediaItem(index) }
     }
     fun clearUpcoming() = session { c ->
-        val from = c.currentMediaItemIndex + 1
-        queue.update { it.take(from) }
-        c.removeMediaItems(from, c.mediaItemCount)
+        val before = snapshot(c) ?: return@session
+        applyEdit(c, before, before.clearUpcoming()) { c.removeMediaItems(before.current + 1, c.mediaItemCount) }
     }
 
     fun toggle() = session { c ->
@@ -194,11 +407,41 @@ class PlayerController(private val context: Context, private val scope: Coroutin
             else -> c.play()
         }
     }
+    fun skipGroup() = session { c ->
+        val before = snapshot(c) ?: return@session
+        val target = QueueOrder.afterGroup(before.tracks, before.current, links)
+        if (target <= before.current + 1) return@session
+        when {
+            target < before.tracks.size -> c.seekToDefaultPosition(target)
+            c.repeatMode == Player.REPEAT_MODE_ALL -> c.seekToDefaultPosition(0)
+            else -> { c.pause(); c.seekToDefaultPosition(before.tracks.lastIndex) }
+        }
+    }
     fun next() = session { it.seekToNextMediaItem() }
     fun previous() = session { it.seekToPrevious() }
     fun jump(index: Int) = session { it.seekToDefaultPosition(index); it.prepare(); it.play() }
+    /** Sample only while the timed words are visible, on the controller's main thread. */
+    fun lyricPosition(): Long = controller?.currentPosition?.coerceAtLeast(0) ?: position.value
+
     fun seek(ms: Long) = session { it.seekTo(ms); positionState.value = ms }
-    fun toggleShuffle() = session { it.shuffleModeEnabled = !it.shuffleModeEnabled }
+    fun toggleShuffle() = changeOrder(false)
+    fun reshuffle() = changeOrder(true)
+    private fun changeOrder(again: Boolean) = session { c ->
+        val before = snapshot(c) ?: return@session
+        if (c.shuffleModeEnabled) {
+            c.shuffleModeEnabled = false
+            if (!again && originalPositions == null) return@session
+        }
+        val restore = !again && before.ranks != null
+        val settings = prefs.settings.value
+        val balanced = settings.collections[collection]?.balanced(settings.balancedShuffle) ?: settings.balancedShuffle
+        val after = before.reorder(links, balanced, restore, spacing = settings.artistSpacing)
+        if (again && before.tracks == after.tracks) {
+            notify("No change to the upcoming order")
+            return@session
+        }
+        applyEdit(c, before, after)
+    }
     fun cycleRepeat() = session { c ->
         c.repeatMode = when (c.repeatMode) {
             Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL

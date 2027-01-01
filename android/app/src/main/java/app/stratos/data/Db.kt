@@ -37,7 +37,10 @@ data class PlaylistRow(
     val isPublic: Boolean = false,
     val updatedAt: Long,
     val deleted: Boolean = false,
+    val rule: String? = null,
+    @androidx.room.ColumnInfo(defaultValue = "'[]'") val children: String = "[]",
     val dirty: Boolean = true,
+    @androidx.room.ColumnInfo(defaultValue = "'[]'") val excluded: String = "[]",
 )
 
 @Entity(tableName = "playlist_items", indices = [Index("playlistId")])
@@ -76,17 +79,49 @@ data class LyricsRow(
     val hasWordSync: Boolean? = null,
 )
 
-data class PlaylistSummary(val id: String, val name: String, val isPublic: Boolean, val count: Int, val updatedAt: Long)
+data class PlaylistSummary(val excluded: String, val rule: String?, val children: String, val id: String, val name: String, val isPublic: Boolean, val count: Int, val updatedAt: Long)
 data class PlaylistCover(val playlistId: String, val json: String)
 data class SlotTotal(val slot: Long, val ms: Long)
 
 @Dao
 interface StratosDao {
+    @Upsert suspend fun saveEpisode(progress: EpisodeProgress)
+    @Query("SELECT * FROM episodes WHERE trackId = :id")
+    suspend fun episode(id: String): EpisodeProgress?
+    @Query("""SELECT t.json, e.positionMs FROM episodes e JOIN tracks t ON t.id=e.trackId
+        WHERE e.finished=0 AND e.positionMs>3000 AND (:offline=0 OR EXISTS
+        (SELECT 1 FROM downloads d WHERE d.trackId=e.trackId AND d.state='done'))
+        ORDER BY e.updatedAt DESC LIMIT 5""")
+    fun unfinishedEpisodes(offline: Boolean): Flow<List<EpisodeEntry>>
+    @Query("SELECT * FROM episodes WHERE trackId LIKE 'yt:%' ORDER BY updatedAt DESC LIMIT 500")
+    suspend fun episodeBackup():List<EpisodeProgress>
+    @Query("DELETE FROM episodes") suspend fun clearEpisodes()
+
     @Upsert suspend fun putTracks(rows: List<TrackRow>)
     @Query("SELECT json FROM tracks WHERE id = :id") suspend fun track(id: String): String?
     @Query("SELECT * FROM tracks WHERE id IN (:ids)") suspend fun trackRows(ids: List<String>): List<TrackRow>
     @Query("UPDATE tracks SET json = :json, search = :search WHERE id = :id") suspend fun updateTrackRow(id: String, json: String, search: String)
     @Query("UPDATE saved SET json = :json WHERE kind = 'track' AND itemId = :id") suspend fun updateSavedTrack(id: String, json: String)
+
+    // Use only songs explicitly kept in the library. Search and playback caches are excluded.
+    @Query("""SELECT t.json, s.itemId IS NOT NULL AS liked, d.trackId IS NOT NULL AS offline
+              FROM (SELECT itemId AS id FROM saved WHERE kind='track' AND removed=0
+                    UNION SELECT trackId FROM downloads WHERE state='done'
+                    UNION SELECT i.trackId FROM playlist_items i JOIN playlists p ON i.playlistId=p.id WHERE p.deleted=0) library
+              JOIN tracks t ON t.id=library.id
+              LEFT JOIN saved s ON s.kind='track' AND s.itemId=t.id AND s.removed=0
+              LEFT JOIN downloads d ON d.trackId=t.id AND d.state='done' ORDER BY t.id""")
+    fun ruleCandidates(): Flow<List<RuleCandidate>>
+    @Query("SELECT playlistId, trackId FROM playlist_items ORDER BY playlistId, position")
+    fun ruleMembers(): Flow<List<RuleMember>>
+    @Query("SELECT trackId, count(*) AS total, max(at) AS latest FROM plays GROUP BY trackId")
+    fun playCounts(): Flow<List<PlayCount>>
+    @Query("SELECT trackId, max(startedAt) AS latest FROM listens WHERE skipped = 1 GROUP BY trackId")
+    fun lastSkips(): Flow<List<LastSkip>>
+    @Query("""SELECT count(*) AS plays, max(at) AS lastPlay,
+              (SELECT max(startedAt) FROM listens WHERE skipped = 1 AND trackId = :id) AS lastSkip
+              FROM plays WHERE trackId = :id""")
+    fun ruleHistory(id: String): Flow<RuleHistory>
 
     /** Library search covers what the user kept, not everything that ever scrolled past. */
     @Query(
@@ -104,7 +139,7 @@ interface StratosDao {
     @Query("DELETE FROM saved WHERE kind = :kind AND itemId = :id") suspend fun dropSaved(kind: String, id: String)
 
     @Query(
-        """SELECT p.id, p.name, p.isPublic, p.updatedAt,
+        """SELECT p.excluded, p.rule, p.children, p.id, p.name, p.isPublic, p.updatedAt,
              (SELECT COUNT(*) FROM playlist_items i WHERE i.playlistId = p.id) AS count
            FROM playlists p WHERE p.deleted = 0 ORDER BY p.updatedAt DESC""",
     )
@@ -117,11 +152,16 @@ interface StratosDao {
     fun playlistCovers(): Flow<List<PlaylistCover>>
 
     @Query("SELECT * FROM playlists WHERE id = :id AND deleted = 0") fun playlist(id: String): Flow<PlaylistRow?>
+    @Query("""SELECT DISTINCT p.* FROM playlists p JOIN playlist_items i ON p.id = i.playlistId
+              WHERE p.deleted = 0 AND p.isPublic = 0 AND i.trackId = :track""")
+    suspend fun privateListsContaining(track: String): List<PlaylistRow>
     @Query("SELECT * FROM playlists") suspend fun allPlaylists(): List<PlaylistRow>
     @Query("SELECT t.json FROM playlist_items i JOIN tracks t ON t.id = i.trackId WHERE i.playlistId = :id ORDER BY i.position")
     fun playlistTracks(id: String): Flow<List<String>>
     @Query("SELECT t.json FROM playlist_items i JOIN tracks t ON t.id = i.trackId WHERE i.playlistId = :id ORDER BY i.position")
     suspend fun playlistTracksNow(id: String): List<String>
+    @Query("SELECT i.playlistId, t.json FROM playlist_items i JOIN tracks t ON t.id = i.trackId WHERE i.playlistId IN (:ids) ORDER BY i.playlistId, i.position")
+    fun entries(ids: List<String>): Flow<List<PlaylistCover>>
     @Upsert suspend fun putPlaylist(row: PlaylistRow)
     @Query("DELETE FROM playlists WHERE id = :id") suspend fun dropPlaylist(id: String)
     @Query("DELETE FROM playlist_items WHERE playlistId = :id") suspend fun clearItems(id: String)
@@ -147,36 +187,110 @@ interface StratosDao {
     fun mostPlayed(since: Long, limit: Int): Flow<List<String>>
     @Query("SELECT (at + :zoneMs) / 7200000 AS slot, SUM(listenedMs) AS ms FROM plays WHERE at > :since GROUP BY slot")
     fun slots(since: Long, zoneMs: Long): Flow<List<SlotTotal>>
+    @Query("""SELECT trackId, min(at) AS firstAt, max(at) AS lastAt, sum(listenedMs) AS lifetime,
+        sum(CASE WHEN at >= :start THEN listenedMs ELSE 0 END) AS duration,
+        sum(CASE WHEN at >= :start THEN 1 ELSE 0 END) AS plays,
+        sum(CASE WHEN at >= :previous AND at < :start THEN listenedMs ELSE 0 END) AS prior
+        FROM plays WHERE at <= :now GROUP BY trackId""")
+    suspend fun songTotals(start: Long, previous: Long, now: Long): List<SongTotal>
+
+    @Query("SELECT trackId FROM downloads WHERE state='done'")
+    suspend fun savedAudioIds(): List<String>
+
+    @Query("""SELECT trackId, min(at) AS at FROM plays WHERE at >= :start AND at < :end GROUP BY trackId""")
+    suspend fun streakSongs(start: Long, end: Long): List<MemorySong>
+
+    @Query("""SELECT `key`, at, listenedMs, trackId FROM plays WHERE at BETWEEN :start AND :now
+        AND `key` > :cursor ORDER BY `key` LIMIT 2048""")
+    suspend fun playTimes(start: Long, now: Long, cursor: Long): List<PlayTime>
+
+    @Query("SELECT details FROM listens WHERE startedAt BETWEEN :start AND :now ORDER BY startedAt DESC LIMIT 1001")
+    suspend fun latestDetails(start: Long, now: Long): List<String>
+
+    @Upsert suspend fun saveListen(row: ListenRow)
+    @Query("DELETE FROM listens") suspend fun clearDetails()
     @Query("DELETE FROM plays") suspend fun clearPlays()
 
     @Query("SELECT * FROM downloads ORDER BY at DESC") fun downloads(): Flow<List<DownloadRow>>
     @Query("SELECT * FROM downloads WHERE trackId = :id") suspend fun download(id: String): DownloadRow?
     @Query("SELECT t.json FROM downloads d JOIN tracks t ON t.id = d.trackId ORDER BY d.at DESC") fun downloadedTracks(): Flow<List<String>>
+    @Query("SELECT coalesce(sum(bytes),0) FROM downloads WHERE state='done' AND trackId NOT LIKE 'local:%'")
+    suspend fun downloadedBytes():Long
+    @Query("SELECT trackId FROM downloads WHERE trackId IN (:ids)")
+    suspend fun knownDownloads(ids:List<String>):List<String>
+    @Query("SELECT * FROM downloads WHERE state = 'done'") suspend fun completeDownloads(): List<DownloadRow>
+    @Query("UPDATE downloads SET state = 'failed', error = :reason WHERE trackId = :id AND state = 'done' AND at = :savedAt")
+    suspend fun markUnavailable(id: String, savedAt: Long, reason: String): Int
+    @Query("SELECT trackId FROM downloads WHERE state = 'done' AND trackId IN (:ids)") suspend fun savedIds(ids: List<String>): List<String>
     @Upsert suspend fun putDownload(row: DownloadRow)
     @Query("UPDATE downloads SET progress = :progress WHERE trackId = :id AND state = 'active'") suspend fun setProgress(id: String, progress: Int)
     @Query("DELETE FROM downloads WHERE trackId = :id") suspend fun dropDownload(id: String)
 
     @Query("SELECT * FROM lyrics WHERE trackId = :id") suspend fun lyrics(id: String): LyricsRow?
+    @Query("UPDATE lyrics SET offsetMs = :offset WHERE trackId = :id") suspend fun shiftLyrics(id: String, offset: Long)
+    @Query("DELETE FROM lyrics WHERE trackId = :id") suspend fun forgetLyrics(id: String)
     @Upsert suspend fun putLyrics(row: LyricsRow)
 
-    @Query("DELETE FROM saved") suspend fun clearSaved()
+    @Query("DELETE FROM saved WHERE itemId NOT LIKE 'local:%'") suspend fun clearSaved()
     @Query("DELETE FROM playlists") suspend fun clearPlaylists()
     @Query("DELETE FROM playlist_items") suspend fun clearAllItems()
 }
 
+@Entity(tableName = "listens", indices = [Index("startedAt"), Index("trackId"), Index("skipped", "trackId", "startedAt")])
+data class ListenRow(
+    @PrimaryKey val id: String, val sessionId: String, val trackId: String,
+    val startedAt: Long, val listenedMs: Long, val details: String,
+    @androidx.room.ColumnInfo(defaultValue = "0") val skipped: Boolean = false,
+)
+
 @Database(
     entities = [
         TrackRow::class, SavedRow::class, PlaylistRow::class, PlaylistItemRow::class,
-        PlayRow::class, DownloadRow::class, LyricsRow::class,
+        EpisodeProgress::class, PlayRow::class, ListenRow::class, DownloadRow::class, LyricsRow::class,
     ],
-    version = 2,
+    version = 8,
 )
 abstract class StratosDb : RoomDatabase() {
     abstract fun dao(): StratosDao
 
     companion object {
-        /** Adds what LRCLIB tells us about lyrics beyond the text itself. */
         val MIGRATIONS: Array<Migration> = arrayOf(
+            object : Migration(7, 8) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("""CREATE TABLE episodes (trackId TEXT NOT NULL PRIMARY KEY, positionMs INTEGER NOT NULL,
+                        durationMs INTEGER NOT NULL, updatedAt INTEGER NOT NULL, finished INTEGER NOT NULL)""")
+                }
+            },
+            object : Migration(6, 7) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE listens ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0")
+                    // The recorder writes compact JSON. Older Android SQLite versions may lack JSON functions.
+                    db.execSQL("""UPDATE listens SET skipped = 1 WHERE instr(details, '"outcome":"skip"') > 0""")
+                    db.execSQL("CREATE INDEX index_listens_skipped_trackId_startedAt ON listens(skipped, trackId, startedAt)")
+                }
+            },
+            object : Migration(5, 6) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE playlists ADD COLUMN excluded TEXT NOT NULL DEFAULT '[]'")
+                }
+            },
+            object : Migration(4, 5) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE playlists ADD COLUMN rule TEXT")
+                }
+            },
+            object : Migration(3, 4) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE playlists ADD COLUMN children TEXT NOT NULL DEFAULT '[]'")
+                }
+            },
+            object : Migration(2, 3) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("CREATE TABLE listens (id TEXT NOT NULL PRIMARY KEY, sessionId TEXT NOT NULL, trackId TEXT NOT NULL, startedAt INTEGER NOT NULL, listenedMs INTEGER NOT NULL, details TEXT NOT NULL)")
+                    db.execSQL("CREATE INDEX index_listens_startedAt ON listens(startedAt)")
+                    db.execSQL("CREATE INDEX index_listens_trackId ON listens(trackId)")
+                }
+            },
             object : Migration(1, 2) {
                 override fun migrate(db: SupportSQLiteDatabase) {
                     db.execSQL("ALTER TABLE lyrics ADD COLUMN instrumental INTEGER")

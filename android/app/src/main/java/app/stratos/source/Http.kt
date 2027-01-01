@@ -28,10 +28,19 @@ import kotlin.coroutines.resumeWithException
 class HttpError(val code: Int, message: String) : IOException(message)
 
 object Http {
+    @Volatile var offline = false
+        private set
+
+    fun networkPaused(paused: Boolean) {
+        offline = paused
+        if (paused) client.dispatcher.cancelAll()
+    }
+
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .addInterceptor { chain ->
+            if (offline) throw IOException("Offline mode is on")
             val request = chain.request()
             // Callers that need to look like a browser, such as the YouTube source, bring their own agent.
             chain.proceed(if (request.header("User-Agent") != null) request else request.newBuilder().header("User-Agent", AGENT).build())

@@ -81,9 +81,12 @@ fun ProfileScreen(padding: PaddingValues) {
                 }
                 Who(session.name, session.handle, session.bio)
                 Figures(session.followers, session.following, public.size, session.handle)
+                SettingRow("Listening rooms", "Shared playlists, parties, blends and other devices") { shell.go(RoomsRoute) }
+                SettingRow("Messages", "Chat and share music") { shell.go(InboxRoute) }
                 Action("Edit profile", Modifier.padding(horizontal = Gutter).fillMaxWidth(), primary = false) { editing = true }
             }
         }
+        item("listening") { SettingRow("Listening stats", "Taste DNA, playback habits and discovery", icon = R.drawable.ic_history) { shell.go(ListeningRoute()) } }
         item("rhythm") {
             SectionTitle("When you listen")
             Rhythm(rhythm)
@@ -187,6 +190,7 @@ fun PersonScreen(handle: String, padding: PaddingValues) {
                     shell.reload(key); shell.reload("feed:${session.handle}")
                 }
             }
+            if (!person.isMe && session != null) SettingRow("Message @${person.handle}") { shell.go(ChatRoute(handle)) }
             SectionTitle("Playlists")
             if (person.playlists.isEmpty()) Text("${person.name} hasn't shared any playlists.", Modifier.padding(horizontal = Gutter), Ink.Soft, style = Type.Body)
         }
@@ -243,21 +247,31 @@ private fun EditProfile(name: String, bio: String, onClose: () -> Unit) {
 fun AuthScreen(create: Boolean, padding: PaddingValues) {
     val shell = LocalShell.current
     var creating by rememberSaveable { mutableStateOf(create) }
-    var name by rememberSaveable { mutableStateOf("") }
-    var handle by rememberSaveable { mutableStateOf("") }
     var login by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var reveal by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
-    val ready = login.isNotBlank() && if (creating) name.isNotBlank() && handle.length >= 3 && '@' in login && password.length >= 8 else password.isNotEmpty()
+    val username = login.trim().removePrefix("@").lowercase()
+    val valid = username.matches(Regex("[a-z0-9_]{3,24}"))
+    var available by remember(username, creating) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(username, creating) {
+        if (creating && valid) {
+            kotlinx.coroutines.delay(400)
+            available = attempt { shell.cloud.availableName(username) }
+        }
+    }
+    val ready = valid && password.length in (if (creating) 8 else 1)..128 && (!creating || available != false)
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     fun submit() {
         if (!ready || busy) return
-        busy = true; problem = null
-        shell.scope.launchCatching({ problem = explain(it); busy = false }) {
-            if (creating) shell.cloud.signUp(name, handle, login, password) else shell.cloud.signIn(login, password)
-            busy = false
-            shell.graph.say("You're signed in")
+        busy = true
+        problem = null
+        scope.launchCatching({ problem = explain(it); busy = false }) {
+            shell.cloud.authenticate(username, password, creating)
+            password = ""
+            shell.graph.say("Signed in as @$username")
             shell.nav.popBackStack()
         }
     }
@@ -266,15 +280,25 @@ fun AuthScreen(create: Boolean, padding: PaddingValues) {
             Column(Modifier.padding(horizontal = Gutter).imePadding(), Arrangement.spacedBy(10.dp)) {
                 Icon(painterResource(R.drawable.wordmark), "Stratos", Modifier.height(34.dp), Ink.Text)
                 Text(if (creating) "Create your account" else "Welcome back", Modifier.padding(top = 22.dp, bottom = 8.dp).semantics { heading() }, style = Type.Title)
-                if (creating) {
-                    Field(name, { name = it.take(50) }, "Name", keyboard = KeyboardOptions(KeyboardCapitalization.Words, imeAction = ImeAction.Next))
-                    Field(handle, { v -> handle = v.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '_' }.take(24) }, "Handle, like night_owl", keyboard = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next))
-                }
-                Field(login, { login = it }, if (creating) "Email" else "Email or handle", keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Email, imeAction = ImeAction.Next))
-                Field(password, { password = it }, if (creating) "Password, 8 characters or more" else "Password", keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done), actions = KeyboardActions(onDone = { submit() }), transform = PasswordVisualTransformation())
-                problem?.let { Row(Modifier.padding(vertical = 4.dp)) { Glyph(R.drawable.ic_error, size = 20.dp); Text(it, Modifier.padding(start = 10.dp), style = Type.Body) } }
+                Field(login, { if (!busy) { login = it; problem = null } }, "Username",
+                    keyboard = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next))
+                if (creating) Text(when {
+                    !valid -> "Use 3–24 letters a–z, numbers or underscores."
+                    available == false -> "That username is unavailable."
+                    available == true -> "@$username is available."
+                    else -> "Your profile will appear as @$username."
+                }, color = if (available == false) Ink.Needle else Ink.Soft, style = Type.Small)
+                Field(password, { if (!busy) { password = it; problem = null } }, if (creating) "Password, 8–128 characters" else "Password",
+                    keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    actions = KeyboardActions(onDone = { submit() }),
+                    transform = if (reveal) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+                    trailing = { Text(if (reveal) "Hide" else "Show", Modifier.clickable { reveal = !reveal }.padding(10.dp), style = Type.Tab) })
+                if (creating) Text("Save your password. There is no email recovery.", color = Ink.Soft, style = Type.Small)
+                problem?.let { Text(it, color = Ink.Needle, style = Type.Body) }
                 Action(if (busy) "One moment" else if (creating) "Create account" else "Sign in", Modifier.fillMaxWidth(), enabled = ready && !busy) { submit() }
-                Text(if (creating) "I already have an account" else "I'm new here", Modifier.fillMaxWidth().clickable { creating = !creating; problem = null }.padding(vertical = 14.dp), Ink.Soft, style = Type.Button)
+                Text(if (creating) "I already have an account" else "I'm new here", Modifier.fillMaxWidth().clickable(enabled = !busy) {
+                    creating = !creating; problem = null; reveal = false
+                }.padding(vertical = 14.dp), Ink.Soft, style = Type.Button)
             }
         }
     }
