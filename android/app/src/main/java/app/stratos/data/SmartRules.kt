@@ -33,8 +33,10 @@ data class SmartRule(
     val skipRestDays: Int? = null,
     val name: String = "",
     val enabled: Boolean = true,
+    val groups:List<ConditionGroup> = emptyList(),
+    val anyGroup:Boolean=false,
 ) {
-    val valid get() = name.length <= 60 && limit in 1..500 && listOf(artist, album, genre, mood).all { it.length <= 100 } &&
+    val valid get() = groups.size<=6 && groups.all { it.valid } && name.length <= 60 && limit in 1..500 && listOf(artist, album, genre, mood).all { it.length <= 100 } &&
         (minBpm ?: 1) in 1..(maxBpm ?: 500) && (maxBpm ?: 500) in 1..500 &&
         (minPlays ?: 0) in 0..(maxPlays ?: 999999) && (maxPlays ?: 999999) in 0..999999 &&
         (minutes ?: 1) in 1..1440 &&
@@ -45,6 +47,7 @@ data class SmartRule(
     val needsDates get() = order == SmartOrder.DAILY || playedWithinDays != null || restDays != null || skipRestDays != null
     val needsHistory get() = needsDates || needsCounts || order == SmartOrder.RECENT || order == SmartOrder.LONGEST_AGO
     val description get() = buildList {
+        if(groups.isNotEmpty()) add(groups.joinToString(if(anyGroup)" or " else " and "){it.description})
         if (artist.isNotBlank()) add(artist)
         if (album.isNotBlank()) add(album)
         if (genre.isNotBlank()) add(genre)
@@ -105,6 +108,7 @@ data class SmartRule(
         val genreText = genre.trim()
         for ((track, isLiked, isOffline) in pool) {
             if (track.id in exclude || liked && !isLiked || offline && !isOffline || imported && !track.isLocal) continue
+            if(groups.isNotEmpty() && !(if(anyGroup) groups.any { it.matches(track) } else groups.all { it.matches(track) })) continue
             if (needsDates) {
                 val played = lastPlayed[track.id]
                 if (since != null && (played == null || played < since)) continue

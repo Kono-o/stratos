@@ -36,6 +36,13 @@ internal data class QueueEdit(
         if (index == current || index !in tracks.indices) this else select(tracks.indices.filter { it != index })
 
     /** Replace unpinned singles in place. Never split a link to make room for a suggestion. */
+    fun extend(picks:List<Track>,links:List<List<String>>):QueueEdit {
+        val used=tracks.mapTo(hashSetOf()) { it.id }
+        for(group in links) used.addAll(group)
+        val more=picks.asSequence().filter { !it.isEpisode && used.add(it.id) }.take(8).toList()
+        return insert(tracks.size,more,false).copy(pins=pins)
+    }
+
     fun refresh(picks:List<Track>, links:List<List<String>>):QueueEdit {
         if(current !in tracks.indices) return this
         val linked=links.flatten().toHashSet()

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import app.stratos.data.artistKey
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -119,6 +120,16 @@ private fun TrackMenu(sheet: Sheet.TrackMenu) {
     }
     val privacy = shell.graph.prefs.privacy
     val incognito = privacy.session.watch(privacy.session.value).active
+    if(!incognito && !t.isEpisode && t.artist.isNotBlank()) {
+        val prefs=shell.graph.prefs
+        val artist=t.artistKey()
+        val likedArtist=artist in prefs.settings.watch(prefs.settings.value).favoriteArtists
+        Item(R.drawable.ic_person,if(likedArtist)"Stop prioritizing ${t.artist}" else "Recommend more from ${t.artist}",done {
+            prefs.update { s -> s.copy(
+                favoriteArtists=if(likedArtist)s.favoriteArtists-artist else (s.favoriteArtists+artist).toList().takeLast(500).toSet(),
+                hiddenArtists=s.hiddenArtists-artist) }
+        })
+    }
     if(t.isEpisode) t.showId?.let { id ->
         Item(R.drawable.ic_album,"Open show · ${t.artist}",done { shell.go(ShowRoute(id,t.artist)) })
         if(shell.player.now.value.track?.id==t.id) t.chapters.forEach { chapter ->

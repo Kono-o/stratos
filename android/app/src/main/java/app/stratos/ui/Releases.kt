@@ -5,6 +5,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import app.stratos.data.Album
 
+private fun Set<String>.toggleArtist(id:String)=if(id in this) this-id else this+id
+
 @Composable
 fun ReleasesScreen(padding:PaddingValues) {
     val shell=LocalShell.current
@@ -46,6 +48,12 @@ fun ReleasesScreen(padding:PaddingValues) {
             val key="artist:${artist.id}"
             val page=load(key){shell.catalog.artist(artist.id)}
             SectionTitle(artist.name,action="Artist"){shell.go(ArtistRoute(artist.id))}
+            if(settings.releaseAlerts) SettingRow("Release alerts",artist.name,artist.id !in settings.mutedReleases) {
+                prefs.update { it.copy(mutedReleases=it.mutedReleases.toggleArtist(artist.id)) }
+            }
+            if(target!=null) SettingRow("Collect new albums","Add to ${target.name}",artist.id !in settings.excludedReleases) {
+                prefs.update { it.copy(excludedReleases=it.excludedReleases.toggleArtist(artist.id)) }
+            }
             when(page){
                 is Load.Busy -> RowPlaceholders(1)
                 is Load.Failed -> Notice("Couldn’t check releases",page.message,action="Retry"){shell.reload(key)}

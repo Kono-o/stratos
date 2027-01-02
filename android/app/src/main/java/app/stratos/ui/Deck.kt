@@ -765,7 +765,7 @@ private fun Lyrics() {
             }
             val at = (if (playing && lyrics.wordSync) clock else position) + offset
             val current = Lrc.lineAt(lyrics.lines, at)
-            val latin = romanised(settings.latinLyrics, lyrics) { lyrics.lines.map { it.text } }
+            val latin = romanised(settings.latinLyrics, lyrics, settings.readingMode) { lyrics.lines.map { it.text } }
             val list = rememberLazyListState()
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -813,7 +813,7 @@ private fun Lyrics() {
         }
         else -> {
             val lines = remember(lyrics) { lyrics.plain.orEmpty().lines() }
-            val latin = romanised(settings.latinLyrics, lyrics) { lines }
+            val latin = romanised(settings.latinLyrics, lyrics, settings.readingMode) { lines }
             LazyColumn(contentPadding = PaddingValues(16.dp)) {
                 items(lines.size) { i ->
                     Text(lines[i], color = Ink.Glow, style = Type.Lit.copy(lineHeight = Type.Lit.lineHeight * 1.25f))

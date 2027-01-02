@@ -113,7 +113,7 @@ fun ListeningScreen(openDiscovery: Boolean, padding: PaddingValues) {
                         if (section == 0 || year != null) overview(stats, days, shell, now.track?.id)
                         else dna(stats, days)
                         item {
-                            SettingRow("History settings", "On this device · Incognito listening is excluded", icon = R.drawable.ic_settings) {
+                            SettingRow("History settings", "Incognito listening is excluded", icon = R.drawable.ic_settings) {
                                 shell.go(StorageRoute)
                             }
                         }
@@ -191,6 +191,7 @@ private fun LazyListScope.overview(stats: ListeningStats, days: Int, shell: Shel
             }
         }
         item {
+            if(stats.hours.trend.size>1) MonthTrends(stats.hours)
             SectionTitle("Listening by hour")
             CardBody {
                 val hours = stats.hours.hours
@@ -255,6 +256,10 @@ private fun LazyListScope.dna(stats: ListeningStats, days: Int) {
                     val delta = share - percent(row.lifetime, stats.lifetime)
                     val change = if (days == 0 || delta == 0) "" else "  ${if (delta > 0) "+" else ""}$delta pp"
                     PairLine(row.label, "${if (share == 0) "<1" else share}%$change")
+                    if(days>0 && stats.prior>0) {
+                        val before=percent(row.previous,stats.prior)
+                        Text("Previous $days days · $before%  →  $share%",style=Type.Small,color=Ink.Soft)
+                    }
                     Box(Modifier.fillMaxWidth().height(5.dp).background(Ink.Line, RoundedCornerShape(4.dp))) {
                         Box(Modifier.fillMaxWidth((row.ms.toFloat() / stats.time).coerceIn(.01f, 1f)).fillMaxHeight().background(Ink.Needle, RoundedCornerShape(4.dp)))
                     }
@@ -298,11 +303,11 @@ private fun Discover(
     val hidden = settings.hiddenPicks
     var retry by remember { mutableIntStateOf(0) }
     var failed by remember { mutableStateOf(false) }
-    val picks by key(mode, offline, related, seed, hidden, settings.tastes, retry) {
+    val picks by key(mode, offline, related, seed, hidden, settings.hiddenArtists, settings.favoriteArtists, settings.tastes, retry) {
         produceState<List<Pick>?>(null) {
             failed = false
             value = attempt {
-                shell.library.discover(stats, related, seed, DiscoveryMode.entries[mode], offline, hidden.toSet(), settings.tastes)
+                shell.library.discover(stats, related, seed, DiscoveryMode.entries[mode], offline, hidden.toSet(), settings.tastes,settings.hiddenArtists,settings.favoriteArtists)
             }
             failed = value == null
         }
@@ -335,6 +340,16 @@ private fun Discover(
                 }, "Tap to return to library picks") { seed = null; related = emptyList(); loading = false }
             }
         }
+        if(settings.favoriteArtists.isNotEmpty() && !incognito) item {
+            SettingRow("Reset preferred artists","${settings.favoriteArtists.size} prioritized in For you") {
+                prefs.update { it.copy(favoriteArtists=emptySet()) }
+            }
+        }
+        if(settings.hiddenArtists.isNotEmpty() && !incognito) item {
+            SettingRow("Restore hidden artists","${settings.hiddenArtists.size} hidden on this device") {
+                prefs.update { it.copy(hiddenArtists=emptySet()) }
+            }
+        }
         if (hidden.isNotEmpty() && !incognito) item {
             SettingRow("Restore hidden songs", "${hidden.size} hidden on this device") {
                 prefs.update { it.copy(hiddenPicks = emptyList()) }
@@ -355,6 +370,10 @@ private fun Discover(
                     val song = queue[i]
                     TrackRow(song, playing = current == song.id, detail = "${song.artist} · ${results[i].reason}",
                         trailing = {
+                            if (!incognito) IconButton(R.drawable.ic_person, "Hide artist ${song.artist}", Modifier.size(38.dp,48.dp), Ink.Soft,17.dp) {
+                                prefs.update { it.copy(favoriteArtists=it.favoriteArtists-song.artistKey(),hiddenArtists=(it.hiddenArtists+song.artistKey()).toList().takeLast(500).toSet()) }
+                                shell.graph.say("Hidden ${song.artist} from recommendations")
+                            }
                             if (!incognito) IconButton(R.drawable.ic_close, "Hide ${song.title}", Modifier.size(38.dp, 48.dp), Ink.Soft, 17.dp) {
                                 prefs.update { it.copy(hiddenPicks = (it.hiddenPicks + song.id).distinct().takeLast(500)) }
                             }
@@ -373,7 +392,7 @@ private fun CollectionScreen(
     val shell = LocalShell.current
     var option by selection
     var lengthIndex by length
-    val lengths = listOf(15, 30, 45, 60, 90)
+    val lengths = listOf(15, 30, 45, 60, 90, 120, 180)
     val minutes = lengths[lengthIndex]
     val prefs = shell.graph.prefs
     val settings = prefs.settings.watch(prefs.settings.value)
@@ -381,13 +400,18 @@ private fun CollectionScreen(
     val links = if (settings.linkedPlayback) settings.songGroups else emptyList()
     var seed by rememberSaveable { mutableIntStateOf(0) }
     val current = shell.player.now.watch(shell.player.now.value).track?.id
-    val result by key(option, minutes, offline, settings.hiddenPicks, links, seed) {
+    val incognito=prefs.privacy.session.watch(prefs.privacy.session.value).active
+    fun startedMix() {
+        if(!memories && !prefs.privacy.active && prefs.settings.value.learnMixes)
+            prefs.update { it.learnChoice(java.time.LocalDateTime.now(),ContextMix.entries[option]) }
+    }
+    val result by key(option, minutes, offline, settings.hiddenPicks, settings.hiddenArtists, links, seed) {
         produceState<Result<List<Pick>>?>(null) {
             val hidden = settings.hiddenPicks.toSet()
             val picks = attempt {
                 if (memories) shell.library.memories(stats, Memory.entries[option], offline, hidden)
                 else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    makeMix(shell.library.discoveryPool(), stats, ContextMix.entries[option], minutes, offline, hidden, links, seed)
+                    makeMix(shell.library.discoveryPool(), stats, ContextMix.entries[option], minutes, offline, hidden, links, seed,settings.hiddenArtists)
                 }
             }
             value = if (picks == null) Result.failure(IllegalStateException()) else Result.success(picks)
@@ -414,8 +438,13 @@ private fun CollectionScreen(
                     Memory.STREAK -> "Songs from your longest run of listening days · ${count(stats.hours.longestStreak, "day")}"
                 } + " Up to 100 songs from this device.", Modifier.padding(Gutter), style = Type.Small, color = Ink.Soft)
             } else {
-                val suggestion=suggestedMix(java.time.LocalTime.now().hour)
-                if(option!=suggestion.ordinal) SettingRow("Try ${suggestion.label}","Suggested for this time of day on your phone") {
+                val now=java.time.LocalDateTime.now()
+                val learned=if(incognito)null else settings.mixChoice(now)
+                val suggestion=learned ?: suggestedMix(now.hour)
+                if(!incognito) SettingRow("Learn my mix routine","Remember mix choices by time of day and weekday or weekend on this phone. Turning off clears them.",settings.learnMixes) {
+                    prefs.update { it.copy(learnMixes=!it.learnMixes,mixChoices=emptyMap()) }
+                }
+                if(option!=suggestion.ordinal) SettingRow("Try ${suggestion.label}",if(learned!=null)"Based on your mix choices around this time" else "Suggested for this time of day on your phone") {
                     option=suggestion.ordinal
                 }
                 Tabs(ContextMix.entries.map { it.label }, option) { option = it }
@@ -439,13 +468,13 @@ private fun CollectionScreen(
             }
             else -> {
                 item {
-                    PlayBar(songs, detail, offline)
+                    PlayBar(songs, detail, offline) { startedMix() }
                     SettingRow("Save as playlist", icon = R.drawable.ic_playlist_add) { shell.sheet = Sheet.NewPlaylist(songs) }
                 }
                 items(songs.size, key = { songs[it].id }) { i ->
                     val song = songs[i]
                     TrackRow(song, playing = current == song.id, detail = "${song.artist} · ${picks[i].reason}",
-                        onMore = { shell.sheet = Sheet.TrackMenu(song) }) { shell.player.play(songs, i, offline = offline) }
+                        onMore = { shell.sheet = Sheet.TrackMenu(song) }) { startedMix(); shell.player.play(songs, i, offline = offline) }
                 }
             }
         }
@@ -455,8 +484,10 @@ private fun CollectionScreen(
 @Composable
 private fun Timeline(period:Period,bottom:androidx.compose.ui.unit.Dp) {
     val shell=LocalShell.current
-    val data by produceState<List<ListeningSession>?>(null,period) {
-        value=attempt { shell.library.timeline(period) }.orEmpty()
+    val prefs=shell.graph.prefs
+    val gap=prefs.settings.watch(prefs.settings.value).sessionBreak
+    val data by produceState<List<ListeningSession>?>(null,period,gap) {
+        value=attempt { shell.library.timeline(period,gap) }.orEmpty()
     }
     val groups=data ?: return
     val byTrack=remember(groups){ groups.flatMap { it.plays }.groupBy { it.track.id } }
@@ -464,8 +495,10 @@ private fun Timeline(period:Period,bottom:androidx.compose.ui.unit.Dp) {
     var selected by remember { mutableStateOf<String?>(null) }
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(bottom=bottom)) {
         item {
-            Text("Up to 500 recent detailed plays, including skips. A new player session or a 30-minute break starts a group. Tap a song for its recorded habits.",
+            Text("Up to 500 recent detailed plays, including skips. A new player session or a $gap-minute break starts a group. Tap a song for its recorded habits.",
                 Modifier.padding(Gutter),style=Type.Small,color=Ink.Soft)
+            val gaps=listOf(10,20,30,60,120)
+            Tabs(gaps.map { "$it min" },gaps.indexOf(gap).coerceAtLeast(0)) { i -> prefs.update { it.copy(sessionBreak=gaps[i]) } }
             if(groups.isEmpty()) Notice("No detailed plays","Choose another period or enable detailed history in Storage and privacy.")
         }
         groups.forEachIndexed { i,group ->
@@ -505,6 +538,35 @@ private fun Timeline(period:Period,bottom:androidx.compose.ui.unit.Dp) {
                     Action("Play song",Modifier.fillMaxWidth()){shell.player.play(listOf(song))}
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MonthTrends(hours:ListeningHours) {
+    val trend=hours.trend
+    val formatter=remember { java.time.format.DateTimeFormatter.ofPattern("MMM yyyy") }
+    var page by remember(hours) { mutableIntStateOf(0) }
+    val last=trend.lastKey().minusMonths(page*6L)
+    val first=maxOf(last.minusMonths(5),trend.firstKey())
+    val peak=remember(hours){trend.values.maxOf { it.duration }.coerceAtLeast(1)}
+    SectionTitle("Monthly trends")
+    CardBody {
+        Text("Within your selected dates · First listens count newly heard songs.",style=Type.Small,color=Ink.Soft)
+        var month=last
+        while(month>=first) {
+            val row=trend[month] ?: MonthSummary()
+            Spacer(Modifier.height(12.dp))
+            PairLine(month.format(formatter),duration(row.duration))
+            Box(Modifier.fillMaxWidth().height(5.dp).background(Ink.Soft.copy(alpha=.12f))) {
+                Box(Modifier.fillMaxWidth(row.duration.toFloat()/peak).fillMaxHeight().background(Ink.Needle))
+            }
+            Text("${count(row.plays,"play")} · ${count(row.activeDays,"active day")} · ${row.discoveries} new",style=Type.Small,color=Ink.Soft)
+            month=month.minusMonths(1)
+        }
+        if(first>trend.firstKey() || page>0) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            Action("Earlier",primary=false,enabled=first>trend.firstKey()){page++}
+            Action("Later",primary=false,enabled=page>0){page--}
         }
     }
 }

@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.stratos.R
 import app.stratos.cloud.Room
+import app.stratos.cloud.mergeDraft
 import app.stratos.cloud.SharedSong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -35,6 +36,8 @@ fun RoomsScreen(padding: PaddingValues) {
 private fun Rooms(padding: PaddingValues) {
     val shell = LocalShell.current
     val cloud = shell.cloud
+    val prefs=shell.graph.prefs
+    val token=prefs.session.value?.token ?: return
     val scope = rememberCoroutineScope()
     var rooms by remember { mutableStateOf<List<Room>>(emptyList()) }
     var room by remember { mutableStateOf<Room?>(null) }
@@ -47,6 +50,7 @@ private fun Rooms(padding: PaddingValues) {
     var confirm by remember { mutableStateOf(false) }
     val joined = shell.player.joinedRoom.watch(shell.player.joinedRoom.value)
     val join = joined!=null && joined.id==active?.id
+    var waiting by remember { mutableStateOf<app.stratos.cloud.Handoff?>(null) }
     var name by remember { mutableStateOf("") }
     var guest by remember { mutableStateOf("") }
     var kind by remember { mutableIntStateOf(0) }
@@ -109,6 +113,34 @@ private fun Rooms(padding: PaddingValues) {
         }
         error?.let { item { Notice("Couldn’t update room",it,action="Refresh"){error=null;refresh++} } }
         if (active==null) {
+            item {
+                val interrupted=rooms.find { it.id==prefs.interruptedRoom && it.live && it.accepted }
+                if(joined==null && interrupted!=null) {
+                    SettingRow("Rejoin ${interrupted.name}","Replace this queue and follow the current room position") {
+                        change {
+                            val fresh=cloud.room(interrupted.id)
+                            if(prefs.session.value?.token==token && fresh.accepted) shell.player.joinRoom(fresh)
+                            fresh
+                        }
+                    }
+                    SettingRow("Dismiss rejoin suggestion"){ prefs.interruptedRoom=null; refresh++ }
+                }
+                SectionTitle("Move playback")
+                SettingRow("Send this queue","Pause here and save the queue and position to your account. Skips local files and replaces any waiting queue.") {
+                    shell.act("Queue ready on your other device") { shell.player.sendQueue() }
+                }
+                SettingRow("Check for a queue","Preview playback from another signed-in device") {
+                    shell.act { waiting=cloud.waitingQueue() }
+                }
+                waiting?.let { item ->
+                    val data=item.data
+                    SettingRow("Replace queue with ${data.tracks.size} tracks",
+                        "${data.tracks[data.index].title} · ${clock(data.positionMs)} · "+if(data.playing)"Resume here" else "Load paused") {
+                        shell.act { shell.player.receiveQueue(item); waiting=null }
+                    }
+                    SettingRow("Discard waiting queue"){ shell.act { cloud.claimQueue(item); waiting=null } }
+                }
+            }
             for (r in rooms) item(r.id) {
                 SettingRow(r.name,listOfNotNull(r.kind,r.peer?.let {"@$it"},if(!r.accepted)"Invitation pending" else null).joinToString(" · ")) {
                     change { cloud.room(r.id) }
@@ -151,6 +183,9 @@ private fun Rooms(padding: PaddingValues) {
                         }
                     }
                 }
+                if(active.kind=="playlist" && (active.mine || active.accepted)) key(active.id) {
+                    SharedRules(active,busy) { rules -> change { cloud.editRoom(active,"rules",sections=rules) } }
+                }
                 if(active.kind in listOf("playlist","party") && (active.mine || active.accepted)) {
                     SectionTitle("People")
                     if(active.mine && active.members.size<24) {
@@ -177,11 +212,19 @@ private fun Rooms(padding: PaddingValues) {
                     }
                 }
                 if (active.kind=="blend" && active.accepted) {
+                    key(active.id) {
+                        CompareTaste(active,busy) { profile ->
+                            change { cloud.editRoom(active,if(profile==null)"forgetTaste" else "taste",profile=profile) }
+                        }
+                    }
                     if(active.compatibility>=0) Text("${active.compatibility}% shared songs",Modifier.padding(Gutter),style=Type.Section)
                     if(active.scores.size>1) Text("Recent matches · "+active.scores.joinToString(" → "){"$it%"},Modifier.padding(horizontal=Gutter),style=Type.Small)
                     if(active.sharedArtists.isNotEmpty()) Text("Artists in common · "+active.sharedArtists.joinToString(),Modifier.padding(Gutter),style=Type.Body)
-                    SettingRow("Share my queue","Replace my picks with the first 50 distinct YouTube Music songs"){
-                        val picks=queue.mapNotNull(SharedSong::from).distinctBy{it.id}.take(50)
+                    if(active.sharedGenres.isNotEmpty()) Text("Genres in common · "+active.sharedGenres.joinToString(),Modifier.padding(Gutter),style=Type.Body)
+                    if(active.sharedDecades.isNotEmpty()) Text("Eras in common · "+active.sharedDecades.joinToString { "${it}s" },Modifier.padding(Gutter),style=Type.Body)
+                    SettingRow("Share my queue","Replace my picks with 50 distinct YouTube Music songs, including genre and release decade when available"){
+                        val picks=queue.mapNotNull { t -> SharedSong.from(t)?.copy(genre=(t.genre ?: t.genres.firstOrNull())?.take(100),
+                            decade=t.releaseYear?.takeIf { it in 1000..2099 }?.let { (it/10)*10 }) }.distinctBy{it.id}.take(50)
                         if(picks.isEmpty()) shell.graph.say("Queue music first") else edit("picks",songs=picks)
                     }
                 } else if(active.kind!="blend" && editable && (active.mine || active.accepted)) {
@@ -191,23 +234,47 @@ private fun Rooms(padding: PaddingValues) {
                         val picks=queue.mapNotNull(SharedSong::from).distinctBy{it.id}.take(50)
                         if(picks.isEmpty()) shell.graph.say("Queue music first") else edit("append",songs=picks)
                     }
+                    if(active.kind=="playlist") key(active.id) {
+                        PublishDraft(active,busy) { id,local,songs ->
+                            change {
+                                val updated=cloud.editRoom(active,"replace",songs=songs)
+                                if(updated!=null && prefs.session.value?.token==token) {
+                                    prefs.saveDraft(id,active.id,local,token)
+                                    shell.library.editPlaylist(id) { it }
+                                }
+                                updated
+                            }
+                        }
+                    }
                     if(active.mine && active.undo) SettingRow("Undo last queue edit"){edit("undo")}
                 }
                 if(tracks.isNotEmpty()) {
-                    SettingRow("Save a copy",count(tracks.size,"song")){shell.act("Playlist saved"){shell.library.createPlaylist(active.name,tracks)}}
+                    SettingRow("Save a copy",if(active.kind=="playlist") "Edit in Library offline, then publish when connected" else count(tracks.size,"song")){shell.act("Playlist saved"){
+                            val id=shell.library.createPlaylist(active.name,tracks)
+                            if(active.kind=="playlist" && prefs.session.value?.token==token) {
+                                prefs.saveDraft(id,active.id,tracks.map { it.id },token)
+                                shell.library.editPlaylist(id) { it }
+                            }
+                        }}
                     if(active.live && active.mine) Text("Tap a song to start it on joined devices.",Modifier.padding(Gutter),style=Type.Small)
                 }
             }
             itemsIndexed(tracks,key={_,t->t.id}) { i,t ->
                 var menu by remember { mutableStateOf(false) }
+                val linked=t.id in active.links
+                val follows=tracks.getOrNull(i-1)?.id in active.links
+                if(follows) Text("↳ Linked to previous song",Modifier.padding(horizontal=Gutter),style=Type.Small)
                 TrackRow(t,number=i+1,playing=active.current==t.id && active.playing,onMore={menu=!menu}){
                     if(active.live && active.mine && active.accepted) edit("play",t.id) else shell.player.play(tracks,i)
                 }
                 if(menu) {
                     if(active.kind=="party") SettingRow("Toggle vote","${active.votes[t.id] ?: 0} votes"){edit("vote",t.id)}
                     if(editable && active.kind!="blend") {
-                        if(i>0) SettingRow("Move up"){edit("up",t.id)}
-                        SettingRow("Remove song"){edit("remove",t.id)}
+                        if(i<tracks.lastIndex) SettingRow(if(linked)"Unlink next song" else "Link to next song",tracks[i+1].title){
+                            edit(if(linked)"unlink" else "link",t.id)
+                        }
+                        if(i>0 && !follows) SettingRow(if(linked)"Move group up" else "Move up"){edit("up",t.id)}
+                        if(!follows) SettingRow(if(linked)"Remove linked group" else "Remove song"){edit("remove",t.id)}
                     }
                     SettingRow("Play on this phone"){shell.player.play(tracks,i)}
                 }
@@ -215,10 +282,66 @@ private fun Rooms(padding: PaddingValues) {
             item {
                 if(active.history.isNotEmpty()) {
                     SectionTitle("Recent changes")
-                    Text(active.history.take(6).joinToString("\n"),Modifier.padding(Gutter),style=Type.Small)
+                    var expanded by remember(active.id) { mutableStateOf(false) }
+                    Text(active.history.take(if(expanded)20 else 6).joinToString("\n"),Modifier.padding(Gutter),style=Type.Small)
+                    if(active.history.size>6) SettingRow(if(expanded)"Show less" else "Show all recent changes"){expanded=!expanded}
                 }
                 SettingRow(if(leaving)"Leave room" else "Close room",if(leaving)"Your contributions stay in the room" else "Delete this room for everyone"){confirm=true}
             }
         }
+    }
+}
+
+@Composable
+private fun PublishDraft(room:Room,busy:Boolean,publish:(String,List<String>,List<SharedSong>)->Unit) {
+    val library=LocalShell.current.library
+    var picking by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<String?>(null) }
+    SettingRow("Publish a playlist","Merge a saved copy or replace the list from your library") {
+        picking=true
+    }
+    if(!picking) return
+    val choices=library.keep("playlists"){library.playlists}.watch(null).orEmpty()
+    val choice=choices.find { it.id==selected }
+    if(choice==null) {
+        AlertDialog(onDismissRequest={picking=false},title={Text("Choose a playlist")},text={
+            LazyColumn(Modifier.heightIn(max=360.dp)) {
+                if(choices.isEmpty()) item { Text("Save a copy in your library first.") }
+                itemsIndexed(choices,key={_,p->p.id}) { _,p ->
+                    SettingRow(p.name,count(p.count,"song")) { selected=p.id }
+                }
+            }
+        },confirmButton={Action("Cancel"){picking=false}})
+        return
+    }
+    key(choice.id) {
+        val revision=remember { room.revision }
+        val entries=library.keep("entries ${choice.id}"){library.playlistEntries(choice.id)}.watch(null)
+        val songs=remember(entries){entries.orEmpty().mapNotNull { SharedSong.from(it.track) }.distinctBy { it.id }}
+        val prefs=LocalShell.current.graph.prefs
+        val draft=remember { prefs.draft(choice.id)?.takeIf { it.room==room.id } }
+        val preview=remember(songs,room.revision) {
+            if(draft!=null && songs.size<=200) mergeDraft(draft.base,songs,room.tracks,room.links) else null
+        }
+        val result=preview?.songs ?: songs
+        val ids=result.map { it.id }.toSet()
+        val old=room.tracks.map { it.id }.toSet()
+        val changed=revision!=room.revision
+        val cancel={ selected=null; picking=false }
+        AlertDialog(onDismissRequest=cancel,title={Text(if(draft==null)"Replace ${room.name}?" else "Merge into ${room.name}?")},text={
+            Text(when {
+                changed -> "The shared playlist changed. Reopen the preview to review the latest version."
+                entries==null -> "Loading playlist…"
+                songs.isEmpty() -> "Choose a playlist with YouTube Music songs."
+                songs.size>200 -> "This playlist exceeds the shared limit of 200 songs."
+                preview?.conflict!=null -> preview.conflict
+                result.map { it.id }==room.tracks.map { it.id } -> "No changes to publish."
+                draft!=null -> "Apply your edits from ${choice.name} alongside the room’s edits. ${result.size} songs after merging, ${(ids-old).size} added and ${(old-ids).size} removed. ${entries.size-songs.size} repeats or unsupported entries skipped. Your library copy stays separate."
+                else -> "Replace all shared edits with ${songs.size} songs from ${choice.name} in library order. ${(ids-old).size} added, ${(old-ids).size} removed. ${entries.size-songs.size} repeats or unsupported entries skipped. Smart rules stay private. Only the owner can undo the last edit."
+            })
+        },confirmButton={Action(if(draft==null)"Replace" else "Merge",enabled=!changed && !busy && songs.size in 1..200 && preview?.conflict==null && result.map { it.id }!=room.tracks.map { it.id }){
+            cancel()
+            publish(choice.id,songs.map { it.id },result)
+        }},dismissButton={Action("Cancel",primary=false){cancel()}})
     }
 }

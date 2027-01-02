@@ -8,7 +8,7 @@ import kotlin.random.Random
 internal object QueueOrder {
     fun plan(
         tracks: List<Track>, links: List<List<String>>, shuffle: Boolean,
-        balanced: Boolean, previousArtist: String? = null, random: Random = Random.Default, spacing: Int = 1,
+        balanced: Boolean, previousArtist: String? = null, random: Random = Random.Default, spacing: Int = 1, priority:Set<String> = emptySet(),
     ): List<Int> {
         if (tracks.size < 2 || (!shuffle && links.isEmpty())) return tracks.indices.toList()
         val blocks = ArrayList<List<Int>>()
@@ -34,12 +34,14 @@ internal object QueueOrder {
         }
         if (!shuffle) return blocks.flatten()
         blocks.shuffle(random)
+        fun favored(block:List<Int>)=priority.isNotEmpty() && block.any { tracks[it].id in priority }
+        if(priority.isNotEmpty()) blocks.sortByDescending { favored(it) }
         if (!balanced) return blocks.flatten()
 
         // Prioritize artists with the most blocks left, avoiding the last audible artist when possible.
         fun artist(i: Int) = tracks[i].artist.trim().lowercase()
         class Bucket(val artist: String, val items: ArrayDeque<List<Int>>, var tie: Int)
-        val heap = PriorityQueue(compareByDescending<Bucket> { it.items.size }.thenBy { it.tie })
+        val heap = PriorityQueue(compareByDescending<Bucket> { favored(it.items.first()) }.thenByDescending { it.items.size }.thenBy { it.tie })
         blocks.groupBy { artist(it.first()) }.forEach { (key, items) ->
             heap.add(Bucket(key, ArrayDeque(items), random.nextInt()))
         }

@@ -58,6 +58,7 @@ data class Track(
     /** When the extra details were last looked up, in epoch milliseconds. Zero means never. */
     val enrichedAt: Long = 0L,
     val albumSlot: AlbumSlot? = null,
+    val otherAlbums:List<AlbumMembership> = emptyList(),
     val showId: String? = null,
     val chapters: List<Chapter> = emptyList(),
 ) {

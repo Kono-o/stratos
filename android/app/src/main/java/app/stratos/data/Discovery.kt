@@ -3,15 +3,17 @@ package app.stratos.data
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal fun Track.artistKey()=artistId?.takeIf { it.isNotBlank() } ?: artist.trim().lowercase()
+
 data class Pick(val track: Track, val reason: String)
 enum class DiscoveryMode { CLOSE, EXPLORE, RETURN }
 
 internal fun recommendations(
     stats: ListeningStats, library: List<RuleSong>, related: List<Track>, seed: Track?,
-    mode: DiscoveryMode, offline: Boolean, hidden: Set<String>, tastes: List<String>,
+    mode: DiscoveryMode, offline: Boolean, hidden: Set<String>, tastes: List<String>, blockedArtists:Set<String> = emptySet(), preferred:Set<String> = emptySet(),
 ): List<Pick> {
     val ready = library.asSequence().filter { it.offline }.map { it.track.id }.toHashSet()
-    fun allowed(t: Track) = t.id !in hidden && when {
+    fun allowed(t: Track) = !t.isEpisode && t.artistKey() !in blockedArtists && t.id !in hidden && when {
         t.isLocal || offline -> t.id in ready
         else -> t.id.startsWith("yt:")
     }
@@ -41,7 +43,9 @@ internal fun recommendations(
             val decade = t.releaseYear?.let { "${it / 10 * 10}s" }
             val eraScore = decades[decade] ?: 0.0
             val fromRadio = t.id in relatedIds && seed != null
+            val boosted=mode==DiscoveryMode.CLOSE && t.artistKey() in preferred
             val reason = when {
+                boosted -> "You asked for more from this artist"
                 mode == DiscoveryMode.CLOSE && artistScore > 0 -> "You listen to ${t.artist}"
                 genreScore > 0 -> "Matches your ${tag} taste"
                 fromRadio -> "Related to ${seed.title}"
@@ -52,7 +56,7 @@ internal fun recommendations(
             val affinity = if (mode == DiscoveryMode.EXPLORE) {
                 if (artistScore == 0.0) 2.0 else -artistScore
             } else artistScore * 2.0
-            Match(Pick(t, reason), artist, affinity + genreScore + .4 * eraScore +
+            Match(Pick(t, reason), artist, affinity + (if(boosted) 1.5 else 0.0) + genreScore + .4 * eraScore +
                 (if (fromRadio) .25 else 0.0) + (if (t.id in liked) .1 else 0.0))
         }.sortedByDescending { it.score }
     // First offer one track per artist, then fill remaining space without dropping smaller libraries.
@@ -68,7 +72,7 @@ internal fun recommendations(
 
 suspend fun Library.discover(
     stats: ListeningStats, related: List<Track>, seed: Track?, mode: DiscoveryMode,
-    offline: Boolean, hidden: Set<String>, tastes: List<String>,
+    offline: Boolean, hidden: Set<String>, tastes: List<String>, blockedArtists:Set<String> = emptySet(), preferred:Set<String> = emptySet(),
 ): List<Pick> = withContext(Dispatchers.Default) {
-    recommendations(stats, discoveryPool(), related, seed, mode, offline, hidden, tastes)
+    recommendations(stats, discoveryPool(), related, seed, mode, offline, hidden, tastes,blockedArtists,preferred)
 }

@@ -163,6 +163,9 @@ fun AlbumScreen(id: String, padding: PaddingValues) {
             if(fallback!=null) Text("Showing saved tracks only",Modifier.padding(Gutter),style=Type.Small)
             val pinned=id in settings.pinnedAlbums
             if(id.startsWith("yt:MPREb_") && (pinned || tracks.isNotEmpty())) {
+                SettingRow("Follow album additions","Add new tracks to complete private playlists when this album refreshes on this phone.",id !in settings.frozenAlbums) {
+                    prefs.update { it.copy(frozenAlbums=if(id in it.frozenAlbums) it.frozenAlbums-id else it.frozenAlbums+id) }
+                }
                 SettingRow("Keep album offline","Check for missing downloads periodically. Turning off keeps saved songs.",pinned) {
                     prefs.update { it.copy(pinnedAlbums=if(pinned) it.pinnedAlbums-id else it.pinnedAlbums+id) }
                     shell.graph.downloads.schedulePins()
@@ -337,7 +340,7 @@ fun PlaylistScreen(id: String, padding: PaddingValues) {
                             }
                         }
                     }
-                    if (link.release.startsWith("yt:")) SettingRow("Open album", "Private playlists follow new tracks when this album refreshes") {
+                    if (link.release.startsWith("yt:")) SettingRow("Open album", "Manage whether private playlists follow new tracks") {
                         shell.go(AlbumRoute(link.release))
                     }
                 }
@@ -424,7 +427,7 @@ fun HistoryScreen(padding: PaddingValues) {
     Page("History", padding) {
         item("title") {
             Text("History", Modifier.padding(horizontal = Gutter).semantics { heading() }, style = Type.Page)
-            Text("Only you can see this. It stays on this phone.", Modifier.padding(horizontal = Gutter, vertical = 6.dp), Ink.Soft, style = Type.Small)
+            Text("History is private. Manage optional history sync in Account settings.", Modifier.padding(horizontal = Gutter, vertical = 6.dp), Ink.Soft, style = Type.Small)
         }
         item { SettingRow("Listening stats", "See your top songs and Taste DNA", icon = R.drawable.ic_history) { shell.go(ListeningRoute()) } }
         if (tracks.isEmpty()) item { Notice("Nothing played yet", "Songs you listen to for more than ten seconds show up here.") }

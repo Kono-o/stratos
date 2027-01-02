@@ -1,4 +1,6 @@
-import {roomList,roomFor,roomView,createRoom,editRoom,openRoom,updateRoom} from "./rooms.ts";
+import {rule} from "./rules.ts";
+import {historyRequest,historyPage,startHistory} from "./history.ts";
+import {watchedRules,roomList,roomFor,roomView,createRoom,editRoom,openRoom,updateRoom} from "./rooms.ts";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
@@ -10,38 +12,27 @@ type Env = { Variables: { me: User | null; sessionId: string } };
 
 const id = z.string().min(1).max(600);
 const text = (max: number) => z.string().max(max);
+const albumSlot=z.object({release:id,position:z.int().min(1).max(2000),size:z.int().min(2).max(2000),edition:z.string().max(36)})
+  .refine(slot=>slot.position<=slot.size);
 const track = z.object({
   id, title: text(400), artist: text(400), artistId: id.nullish(), album: text(400).nullish(), albumId: id.nullish(),
   art: text(1000).nullish(), durationMs: z.number().nonnegative().default(0), genre: text(100).nullish(),
-  albumSlot: z.object({ release: id, position: z.int().min(1).max(2000), size: z.int().min(2).max(2000), edition: z.string().max(36) }).nullish().catch(null),
+  albumSlot:albumSlot.nullish().catch(null),
+  otherAlbums:z.array(z.object({slot:albumSlot,title:text(400)})).max(8).optional().catch([]),
   albumArtist: text(400).nullish().catch(null), genres: z.array(text(100)).max(100).optional().catch([]),
   releaseDate: text(50).nullish().catch(null), releaseType: text(60).nullish().catch(null), explicit: z.boolean().nullish().catch(null),
   bpm: z.int().min(1).max(500).nullish().catch(null), mood: text(400).nullish().catch(null),
   tags: z.array(text(100)).max(100).optional().catch([]),
   licence: text(300).nullish(), canSave: z.boolean().default(false), page: text(1000).nullish(),
 });
-const rule = z.strictObject({
-  name: text(60).optional(), enabled: z.boolean().optional(),
-  artist: text(100).optional(), album: text(100).optional(), genre: text(100).optional(),
-  fromYear: z.int().min(1500).max(2099).optional(), toYear: z.int().min(1500).max(2099).optional(),
-  liked: z.boolean().optional(), imported: z.boolean().optional(), offline: z.boolean().optional(),
-  order: z.enum(["TITLE", "NEWEST", "MOST_PLAYED", "LEAST_PLAYED", "RECENT", "LONGEST_AGO", "DAILY"]).optional(),
-  mood: text(100).optional(), minBpm: z.int().min(1).max(500).optional(), maxBpm: z.int().min(1).max(500).optional(),
-  minPlays: z.int().min(0).max(999999).optional(), maxPlays: z.int().min(0).max(999999).optional(),
-  minutes: z.int().min(1).max(1440).optional(),
-  playedWithinDays: z.int().min(1).max(3650).optional(),
-  restDays: z.int().min(1).max(3650).optional(),
-  skipRestDays: z.int().min(1).max(3650).optional(),
-  limit: z.int().min(1).max(500).optional(),
-}).refine(r => (r.fromYear ?? 1500) <= (r.toYear ?? 2099), "Invalid release year range")
-  .refine(r => (r.minBpm ?? 1) <= (r.maxBpm ?? 500), "Invalid tempo range")
-  .refine(r => (r.minPlays ?? 0) <= (r.maxPlays ?? 999999), "Invalid play count range")
-  .refine(r => r.playedWithinDays === undefined || (r.maxPlays !== 0 && (r.restDays ?? 0) < r.playedWithinDays),
-    "Recent plays must be possible outside the rest period");
 const sync = z.object({
+  watchedRooms:z.array(z.uuid()).max(20).default([]),
+  supportsConditions:z.boolean().default(false),
   playlists: z.array(z.object({
     id: z.uuid(), name: z.string().trim().min(1).max(100), description: text(500).default(""), isPublic: z.boolean().default(false),
     children: z.array(z.uuid()).max(100).optional(),
+    draft:z.strictObject({room:z.uuid(),base:z.array(z.string().regex(/^yt:[\w-]{11}$/)).max(200)
+      .refine(ids=>new Set(ids).size===ids.length)}).optional(),
     // Omitted by older clients. An explicit empty array clears the rule.
     rules: z.array(rule).max(1).optional(),
     sections: z.array(rule).max(12).optional(),
@@ -162,6 +153,45 @@ const signedIn = new Hono<{ Variables: { me: User; sessionId:string } }>();
 signedIn.use("*", async (c, next) => {
   if (!c.get("me")) throw new HTTPException(401, { message: "Sign in to continue" });
   await next();
+});
+
+const handoff=z.strictObject({
+  tracks:z.array(z.strictObject({
+    id:z.string().regex(/^yt:[\w-]{11}$/),title:text(400),artist:text(400),
+    durationMs:z.int().min(0).max(604800000),episode:z.boolean().optional()
+  })).min(1).max(2000),
+  index:z.int().nonnegative(),positionMs:z.int().min(0).max(604800000),
+  pins:z.array(z.int().nonnegative()).max(2000),playing:z.boolean(),
+  repeat:z.int().min(0).max(2).optional(),ranks:z.array(z.int().nonnegative()).max(2000).optional()
+}).refine(q=>q.index<q.tracks.length && q.pins.every(n=>n<q.tracks.length)
+    && (!q.ranks || q.ranks.length===q.tracks.length && new Set(q.ranks).size===q.tracks.length && q.ranks.every(n=>n<q.tracks.length)));
+signedIn.put("/handoff",async c=>{
+  const data=JSON.stringify(await read(c.req.raw,handoff));
+  if(data.length>750000) throw new HTTPException(413,{message:"Queue too large to transfer"});
+  const revision=crypto.randomUUID();
+  await query(`insert into queue_handoffs(user_id,revision,data) values($1,$2,$3)
+    on conflict(user_id) do update set revision=$2,data=$3,created_at=now()`,[c.get("me").id,revision,data]);
+  return c.json({revision});
+});
+signedIn.get("/handoff",async c=>{
+  c.header("Cache-Control","no-store");
+  const [row]=await query("select revision,data from queue_handoffs where user_id=$1",[c.get("me").id]);
+  if(!row) throw new HTTPException(404,{message:"No queue waiting for this account"});
+  return c.json(row);
+});
+signedIn.delete("/handoff/:revision",async c=>{
+  const revision=z.uuid().safeParse(c.req.param("revision"));
+  if(!revision.success) throw new HTTPException(400);
+  const rows=await query("delete from queue_handoffs where user_id=$1 and revision=$2 returning revision",[c.get("me").id,revision.data]);
+  if(!rows.length) throw new HTTPException(409,{message:"The queue changed or was already picked up"});
+  return c.json({ok:true});
+});
+
+signedIn.post("/history/start",async c=>c.json(await startHistory(c.get("me").id)));
+signedIn.post("/history",async c=>c.json(await historyPage(c.get("me").id,await read(c.req.raw,historyRequest))));
+signedIn.delete("/history",async c=>{
+  await query("delete from history_generations where user_id=$1",[c.get("me").id]);
+  return c.json({ok:true});
 });
 
 signedIn.get("/devices", async c=>{
@@ -398,14 +428,19 @@ signedIn.post("/sync", async (c) => {
         `select id from playlists where user_id=$1 and (jsonb_array_length(rules)>1
           or coalesce(rules->0->>'name','')<>'' or rules->0->>'enabled'='false' or rules->0->>'order'='DAILY')`, [me.id])).rows.map(r => r.id))
       : new Set<string>();
+    const nestedIds=!body.supportsConditions && body.playlists.length
+      ? new Set((await db.query<{id:string}>(`select id from playlists where user_id=$1 and exists
+        (select from jsonb_array_elements(rules) r where r ? 'groups')`,[me.id])).rows.map(r=>r.id))
+      : new Set<string>();
     for (const p of body.playlists) {
-      const sections = p.sections ?? (protectedIds.has(p.id) ? undefined : p.rules);
+      const sections = nestedIds.has(p.id) ? undefined : p.sections ?? (protectedIds.has(p.id) ? undefined : p.rules);
       await db.query(
-        `insert into playlists (id, user_id, name, description, is_public, tracks, updated_at, deleted, children, rules, hidden_tracks)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9::jsonb, '[]'::jsonb), coalesce($10::jsonb, '[]'::jsonb), coalesce($11::jsonb, '[]'::jsonb))
+        `insert into playlists (id, user_id, name, description, is_public, tracks, updated_at, deleted, children, rules, hidden_tracks, room_draft)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9::jsonb, '[]'::jsonb), coalesce($10::jsonb, '[]'::jsonb), coalesce($11::jsonb, '[]'::jsonb), $12::jsonb)
          on conflict (id) do update set name = excluded.name, description = excluded.description, is_public = excluded.is_public and coalesce($9::jsonb, playlists.children) = '[]'::jsonb
              and coalesce($10::jsonb, playlists.rules) = '[]'::jsonb
              and coalesce($11::jsonb, playlists.hidden_tracks) = '[]'::jsonb,
+           room_draft = case when excluded.deleted or excluded.is_public then null else coalesce(excluded.room_draft,playlists.room_draft) end,
            hidden_tracks = coalesce($11::jsonb, playlists.hidden_tracks),
            rules = coalesce($10::jsonb, playlists.rules),
            children = coalesce($9::jsonb, playlists.children),
@@ -415,7 +450,8 @@ signedIn.post("/sync", async (c) => {
           JSON.stringify(p.deleted ? [] : p.tracks), Math.min(p.updatedAt, latest), p.deleted,
           p.deleted ? "[]" : p.children === undefined ? null : JSON.stringify(p.children),
           p.deleted ? "[]" : sections === undefined ? null : JSON.stringify(sections),
-          p.deleted ? "[]" : p.excluded === undefined ? null : JSON.stringify([...new Set(p.excluded)])]);
+          p.deleted ? "[]" : p.excluded === undefined ? null : JSON.stringify([...new Set(p.excluded)]),
+          p.deleted || p.isPublic || !p.draft ? null : JSON.stringify(p.draft)]);
     }
     if (body.playlists.length) {
       // Older links win conflicts. Never expand private tracks into a shared playlist.
@@ -458,12 +494,19 @@ signedIn.post("/sync", async (c) => {
     db.release();
   }
   const [playlists, saved] = await Promise.all([
-    query(`select id, name, description, is_public as "isPublic", updated_at::float8 as "updatedAt", deleted, tracks, children, rules as sections,
+    query(`select id, name, description, is_public as "isPublic", updated_at::float8 as "updatedAt", deleted, tracks, children, room_draft as draft, rules as sections,
       case when jsonb_array_length(rules) > 1 or rules->0->>'enabled'='false' or rules->0->>'order'='DAILY'
            then '[]'::jsonb else rules end as rules, hidden_tracks as "excluded" from playlists where user_id = $1`, [me.id]),
     query(`select kind, item_id as "itemId", data, at::float8 as at, removed from saved_items where user_id = $1`, [me.id]),
   ]);
-  return c.json({ playlists, saved });
+  if(!body.supportsConditions) for(const playlist of playlists) {
+    if(playlist.sections.some((r:{groups?:unknown})=>r.groups)) {
+      playlist.sections=[];
+      playlist.rules=[];
+    }
+  }
+  const shared=body.supportsConditions && body.watchedRooms.length ? await watchedRules(me.id,body.watchedRooms) : undefined;
+  return c.json({ playlists, saved, shared });
 });
 
 app.route("/", signedIn as unknown as Hono<Env>);

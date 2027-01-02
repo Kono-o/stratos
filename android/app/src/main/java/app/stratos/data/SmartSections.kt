@@ -14,7 +14,7 @@ fun String?.smartSections(): List<SmartRule> {
 }
 
 fun List<SmartRule>.legacyCompatible() = isEmpty() || (size == 1 && first().enabled &&
-    first().name.isBlank() && first().order != SmartOrder.DAILY)
+    first().groups.isEmpty() && first().name.isBlank() && first().order != SmartOrder.DAILY)
 
 fun List<SmartRule>.encodeSections(): String? {
     require(size <= MAX_SECTIONS && all(SmartRule::valid))

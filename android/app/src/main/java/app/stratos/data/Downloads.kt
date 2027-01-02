@@ -1,7 +1,6 @@
 package app.stratos.data
 
 import android.content.Context
-import androidx.core.content.edit
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -32,33 +31,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.first
 
+internal data class MusicCopy(val row:DownloadRow,val title:String,val artist:String)
+internal fun reviewableMusic(track:Track,albums:Set<String>) =
+    track.id.startsWith("yt:") && !track.isEpisode &&
+        (albums.isEmpty() || (track.albumId!=null && track.albumId !in albums && track.otherAlbums.none { it.slot.release in albums }))
+
 class Downloads(private val context: Context, private val library: Library, private val prefs: Prefs) {
-    private val automaticEpisodes=context.getSharedPreferences("auto-episode-files",Context.MODE_PRIVATE)
-
-    internal fun markEpisode(row:DownloadRow) {
-        automaticEpisodes.edit { putLong(row.trackId,row.at) }
-    }
-
-    internal suspend fun cleanEpisodes(pinned:Set<String>) {
-        if(prefs.settings.value.cleanShows.isEmpty()) return
-        val cutoff=System.currentTimeMillis()-TimeUnit.DAYS.toMillis(7)
-        val graph=StratosApp.graph
-        for(row in library.dao.finishedDownloads(cutoff)) {
-            if(row.trackId in pinned || automaticEpisodes.getLong(row.trackId,-1)!=row.at) continue
-            queueLock.withLock {
-                val id=row.trackId
-                val track=library.dao.track(id)?.let(::decodeTrack) ?: return@withLock
-                val current=library.dao.episode(id) ?: return@withLock
-                val settings=prefs.settings.value
-                if(!current.finished || current.updatedAt>cutoff || prefs.privacy.active || settings.offlineMode ||
-                    !canCleanEpisode(track,settings,graph.player.queue.value) ||
-                    library.dao.download(id)!=row || automaticEpisodes.getLong(id,-1)!=row.at) return@withLock
-                library.removeDownload(id)
-                automaticEpisodes.edit { remove(id) }
-            }
-        }
-    }
-
     fun schedulePins() {
         val settings=prefs.settings.value
         val manager=WorkManager.getInstance(context)
@@ -72,20 +50,20 @@ class Downloads(private val context: Context, private val library: Library, priv
         manager.enqueueUniquePeriodicWork("refresh-pins",androidx.work.ExistingPeriodicWorkPolicy.UPDATE,request)
     }
 
-    private val queueLock=Mutex()
+    internal val queueLock=Mutex()
     /** Returns how many tracks were queued. Tracks whose source doesn't allow copies are left out. */
-    suspend fun save(tracks: List<Track>, automatic:Boolean=false, subscribedShow:String?=null): Int = queueLock.withLock {
+    suspend fun save(tracks: List<Track>, automatic:Boolean=false): Int = queueLock.withLock {
         check(!prefs.settings.value.offlineMode) { "Turn off offline mode to download songs" }
         val unique = tracks.filter { it.canSave && !it.isLocal }.distinctBy { it.id }
-        if(!automatic) automaticEpisodes.edit { unique.forEach { remove(it.id) } }
         val saved = unique.map { it.id }.chunked(400).flatMap { if(automatic) library.dao.knownDownloads(it) else library.dao.savedIds(it) }.toHashSet()
         val wanted = unique.filterNot { it.id in saved }
         library.remember(wanted)
         val network = if (prefs.settings.value.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
         wanted.forEach { track ->
-            library.dao.putDownload(DownloadRow(track.id, "active", at = System.currentTimeMillis()))
+            val started=System.currentTimeMillis()
+            library.dao.putDownload(DownloadRow(track.id, "active", at = started))
             val work = OneTimeWorkRequestBuilder<DownloadWorker>()
-                .setInputData(workDataOf("id" to track.id,"autoEpisode" to (automatic && subscribedShow!=null && track.showId==subscribedShow && track.isEpisode && subscribedShow in prefs.settings.value.autoShows)))
+                .setInputData(workDataOf("id" to track.id,"started" to started))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(network).setRequiresStorageNotLow(true).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
                 .build()
@@ -107,8 +85,52 @@ class Downloads(private val context: Context, private val library: Library, priv
         missing
     }
 
+    /** Only catalog music in managed storage is eligible. Rebuild this list before removal. */
+    internal suspend fun reviewMusic():List<MusicCopy> = withContext(Dispatchers.IO) {
+        val graph=StratosApp.graph
+        check(graph.output.active.value==null) { "Stop network playback before reviewing saved music." }
+        val settings=prefs.settings.value
+        val protected=graph.player.queue.value.mapTo(hashSetOf()){it.id}
+        for(id in settings.pinnedLists) library.playlistEntries(id).first().mapTo(protected){it.track.id}
+        val cutoff=System.currentTimeMillis()-30*TimeUnit.DAYS.toMillis(1)
+        val recent=library.dao.playCounts().first().filter { it.latest>=cutoff }.mapTo(hashSetOf()){it.trackId}
+        val rows=library.dao.completeDownloads().filter {
+            it.at<cutoff && it.trackId.startsWith("yt:") && it.trackId !in protected && it.trackId !in recent &&
+                it.bytes>0 && it.path==library.audioFile(it.trackId).path
+        }.sortedByDescending { it.bytes }
+        val result=mutableListOf<MusicCopy>()
+        for(batch in rows.chunked(250)) {
+            val tracks=library.dao.trackRows(batch.map { it.trackId }).associateBy { it.id }
+            for(row in batch) {
+                val track=tracks[row.trackId]?.let { decodeTrack(it.json) } ?: continue
+                if(track.id!=row.trackId || !reviewableMusic(track,settings.pinnedAlbums)) continue
+                result.add(MusicCopy(row,track.title,track.artist))
+                if(result.size==30) return@withContext result
+            }
+        }
+        result
+    }
+
+    internal suspend fun removeReviewed(selected:Set<MusicCopy>):Int {
+        val settings=prefs.settings.value
+        val eligible=reviewMusic().filter { it in selected }
+        val graph=StratosApp.graph
+        return queueLock.withLock {
+            var removed=0
+            for(copy in eligible) {
+                val row=copy.row
+                val latest=prefs.settings.value
+                if(latest.pinnedAlbums!=settings.pinnedAlbums || latest.pinnedLists!=settings.pinnedLists ||
+                    graph.output.active.value!=null) break
+                if(graph.player.queue.value.any { it.id==row.trackId } || library.dao.download(row.trackId)!=row) continue
+                library.removeDownload(row.trackId)
+                removed++
+            }
+            removed
+        }
+    }
+
     suspend fun remove(trackId: String) = queueLock.withLock {
-        automaticEpisodes.edit { remove(trackId) }
         WorkManager.getInstance(context).cancelUniqueWork("save:$trackId")
         library.removeDownload(trackId)
     }
@@ -120,14 +142,11 @@ class PinWorker(context: Context, params: WorkerParameters) : CoroutineWorker(co
         val prefs=graph.prefs
         if(prefs.settings.value.offlineMode || prefs.privacy.active) return Result.success()
         return try {
-            val protected=hashSetOf<String>()
             for(id in prefs.settings.value.pinnedLists){
                 val tracks=graph.library.playlistEntries(id).first().map { it.track }
-                tracks.mapTo(protected) { it.id }
                 if(!prefs.settings.value.offlineMode && !prefs.privacy.active && id in prefs.settings.value.pinnedLists)
                     graph.downloads.save(tracks,automatic=true)
             }
-            graph.downloads.cleanEpisodes(protected)
             var failed=false
             val store=applicationContext.getSharedPreferences("album-refresh",Context.MODE_PRIVATE)
             val albums=prefs.settings.value.pinnedAlbums.sorted()
@@ -151,10 +170,15 @@ class PinWorker(context: Context, params: WorkerParameters) : CoroutineWorker(co
     }
 }
 
-internal fun canCleanEpisode(track:Track,settings:Settings,queue:List<Track>) =
-    track.isEpisode && track.id.startsWith("yt:") && track.showId in settings.cleanShows &&
-    track.showId in settings.autoShows && settings.bookmarks[track.id].isNullOrEmpty() &&
-    queue.none { it.id==track.id }
+/** Work queued before 0.2.1 has no timestamp. A completed or removed row always wins. */
+internal fun ownsTransfer(row:DownloadRow?,started:Long):Boolean =
+    row?.state=="active" && (started==0L || row.at==started)
+
+internal fun publishDownload(part:File,target:File) {
+    // The temporary file lives on the same volume. Never unlink a previous copy to make room.
+    if(target.exists()) throw IOException("A copy already exists. Remove it yourself before saving again.")
+    java.nio.file.Files.move(part.toPath(),target.toPath())
+}
 
 internal fun fitsBudget(used:Long,next:Long,limitGiB:Int) =
     limitGiB<=0 || (next>=0 && used>=0 && next<=limitGiB*1073741824L-used)
@@ -182,6 +206,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val graph = StratosApp.graph
         val dao = graph.library.dao
         val id = inputData.getString("id") ?: return@withContext Result.failure()
+        val started=inputData.getLong("started",0)
+        if(!ownsTransfer(dao.download(id),started)) return@withContext Result.success()
         if (Http.offline) return@withContext Result.retry()
         val target = graph.library.audioFile(id)
         val part = File(target.path + ".part")
@@ -189,32 +215,34 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             // Two at a time keeps the connection busy without crowding out playback or draining the battery.
             slots.acquire()
             try {
-                fetch(id, target, part)
+                fetch(id, target, part, started)
             } finally {
                 slots.release()
             }
             Result.success()
         } catch (e: CancellationException) {
-            // A cancelled save has already had its row dropped; a stopped worker keeps its piece for resume.
-            val abandoned = withContext(NonCancellable) {
-                runCatching { dao.download(id) == null }.getOrDefault(false)
-            }
-            if (abandoned) {
-                part.delete()
-                target.delete()
+            // Cancellation only owns incomplete bytes, never the published offline copy.
+            withContext(NonCancellable) {
+                graph.downloads.queueLock.withLock {
+                    if(dao.download(id)==null) part.delete()
+                }
             }
             throw e
         } catch (e: Exception) {
             if (Http.offline) return@withContext Result.retry()
             val permanent = permanent(e)
             if (!permanent && runAttemptCount + 1 < MAX_ATTEMPTS) return@withContext Result.retry()
-            part.delete()
-            dao.putDownload(DownloadRow(id, "failed", at = System.currentTimeMillis(), error = e.message))
+            graph.downloads.queueLock.withLock {
+                if(ownsTransfer(dao.download(id),started)) {
+                    part.delete()
+                    dao.putDownload(DownloadRow(id, "failed", at = System.currentTimeMillis(), error = e.message))
+                }
+            }
             Result.failure()
         }
     }
 
-    private suspend fun fetch(id: String, target: File, part: File) {
+    private suspend fun fetch(id: String, target: File, part: File, started:Long) {
         val graph = StratosApp.graph
         val dao = graph.library.dao
         val limit=graph.prefs.settings.value.downloadLimitGiB
@@ -298,15 +326,15 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             break
         }
         if (!part.exists() || part.length() == 0L) throw IOException("The download was empty")
-        commitLock.withLock {
+        graph.downloads.queueLock.withLock {
+            if(!ownsTransfer(dao.download(id),started)) return@withLock
             val latest=graph.prefs.settings.value.downloadLimitGiB
             if(latest>0 && !fitsBudget(dao.downloadedBytes(),part.length(),latest))
                 throw PermanentDownloadError("Download budget reached. Adjust it in Storage and privacy.")
-            if (target.exists() && !target.delete()) throw IOException("Couldn't replace the saved file")
-            if (!part.renameTo(target)) throw IOException("Couldn't save the file")
-            val complete=DownloadRow(id, "done", 100, target.path, target.length(), System.currentTimeMillis())
-            dao.putDownload(complete)
-            if(inputData.getBoolean("autoEpisode",false)) graph.downloads.markEpisode(complete)
+            withContext(NonCancellable) {
+                publishDownload(part,target)
+                dao.putDownload(DownloadRow(id, "done", 100, target.path, target.length(), System.currentTimeMillis()))
+            }
         }
     }
 
@@ -320,7 +348,6 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
     companion object {
         private const val MAX_ATTEMPTS = 4
         private val slots = Semaphore(2)
-        private val commitLock = Mutex()
         private val downloadClient: OkHttpClient by lazy {
             // A long recording can outlast the default read limit between chunks on a weak connection.
             // Http.media keeps stream lookups and the audio on one address family, which YouTube requires.

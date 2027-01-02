@@ -18,6 +18,7 @@ val release = Properties().apply {
 fun signing(name: String): String? = System.getenv(name) ?: release.getProperty(name)
 
 android {
+    packaging.resources.merges += setOf("META-INF/CONTRIBUTORS.md", "META-INF/LICENSE.md", "META-INF/NOTICE.md")
     namespace = "app.stratos"
     compileSdk { version = release(37) { minorApiLevel = 2 } }
 
@@ -73,6 +74,7 @@ dependencies {
     implementation(libs.core.ktx)
     implementation(libs.work.runtime)
     implementation(libs.media3.exoplayer)
+    implementation("com.atilika.kuromoji:kuromoji-ipadic:0.9.0")
     implementation(libs.media3.session)
     implementation(libs.media3.okhttp)
     implementation("com.google.android.gms:play-services-cast-framework:23.0.0")

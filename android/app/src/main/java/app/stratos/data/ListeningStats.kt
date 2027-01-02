@@ -3,6 +3,7 @@ package app.stratos.data
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.YearMonth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -12,7 +13,7 @@ data class SongTotal(val trackId: String, val firstAt: Long, val lastAt: Long, v
                      val duration: Long, val plays: Int, val prior: Long)
 data class PlayTime(val key: Long, val at: Long, val listenedMs: Long, val trackId: String = "")
 data class RankedSong(val track: Track, val total: SongTotal)
-data class TasteShare(val label: String, val ms: Long, val lifetime: Long)
+data class TasteShare(val label: String, val ms: Long, val lifetime: Long,val previous:Long=0)
 data class Taste(val artists: List<TasteShare>, val genres: List<TasteShare>, val decades: List<TasteShare>,
                  val albums: List<TasteShare>, val tempo: List<TasteShare>)
 
@@ -40,11 +41,20 @@ data class Period(val start: Long, val previous: Long, val now: Long) {
     }
 }
 
+internal data class MonthSummary(
+    var duration:Long=0, var plays:Int=0, var activeDays:Int=0, var discoveries:Int=0
+)
+
 class ListeningHours(private val zone: ZoneId, now: Long = System.currentTimeMillis()) {
     internal val memories = MemoryDates(Instant.ofEpochMilli(now).atZone(zone).toLocalDate(), zone)
     private val dates = sortedSetOf<LocalDate>()
     val hours = LongArray(24)
     val months = LongArray(12)
+    internal val trend=sortedMapOf<YearMonth,MonthSummary>()
+    internal fun firstListen(at:Long) {
+        val month=YearMonth.from(Instant.ofEpochMilli(at).atZone(zone))
+        trend[month]?.let { it.discoveries++ }
+    }
     val activeDays get() = dates.size
     val longestStreak: Int get() = streak().second
     internal fun bestRun(): Pair<Long, Long>? {
@@ -67,7 +77,10 @@ class ListeningHours(private val zone: ZoneId, now: Long = System.currentTimeMil
     }
     fun add(row: PlayTime) {
         val start = Instant.ofEpochMilli(row.at).atZone(zone)
-        dates.add(start.toLocalDate())
+        val month=trend.getOrPut(YearMonth.from(start)) { MonthSummary() }
+        if(dates.add(start.toLocalDate())) month.activeDays++
+        month.duration+=row.listenedMs
+        month.plays++
         hours[start.hour] += row.listenedMs
         months[start.monthValue - 1] += row.listenedMs
     }
@@ -91,11 +104,11 @@ data class Behavior(val samples: Int, val limited: Boolean, val skips: Int, val 
 
 private class Weights {
     private val totals = mutableMapOf<String, TasteShare>()
-    fun add(label: String?, ms: Long, lifetime: Long) {
+    fun add(label: String?, ms: Long, lifetime: Long, previous:Long) {
         val name = label?.trim()?.takeIf { it.isNotEmpty() } ?: return
         val key = name.lowercase()
         val prior = totals[key]
-        totals[key] = TasteShare(prior?.label ?: name, ms + (prior?.ms ?: 0), lifetime + (prior?.lifetime ?: 0))
+        totals[key] = TasteShare(prior?.label ?: name, ms + (prior?.ms ?: 0), lifetime + (prior?.lifetime ?: 0), previous+(prior?.previous ?: 0))
     }
     fun ranked() = totals.values.sortedWith(compareByDescending<TasteShare> { it.ms }.thenBy { it.label })
 }
@@ -111,17 +124,17 @@ internal class TasteBuilder {
         val ms = total.duration
         val ever = total.lifetime
         val artist = t.artist.trim().takeUnless { it.equals("Unknown artist", true) || it.equals("YouTube Music", true) }
-        artists.add(artist, ms, ever)
-        t.album?.takeIf { it.isNotBlank() }?.let { albums.add(listOfNotNull(it, t.albumArtist ?: artist).joinToString(" · "), ms, ever) }
-        decades.add(t.releaseYear?.let { "${it / 10 * 10}s" }, ms, ever)
+        artists.add(artist, ms, ever,total.prior)
+        t.album?.takeIf { it.isNotBlank() }?.let { albums.add(listOfNotNull(it, t.albumArtist ?: artist).joinToString(" · "), ms, ever,total.prior) }
+        decades.add(t.releaseYear?.let { "${it / 10 * 10}s" }, ms, ever,total.prior)
         t.bpm?.takeIf { it > 0 }?.let { bpm ->
-            tempo.add(when { bpm < 90 -> "Under 90 BPM"; bpm < 120 -> "90–119 BPM"; bpm < 150 -> "120–149 BPM"; else -> "150+ BPM" }, ms, ever)
+            tempo.add(when { bpm < 90 -> "Under 90 BPM"; bpm < 120 -> "90–119 BPM"; bpm < 150 -> "120–149 BPM"; else -> "150+ BPM" }, ms, ever,total.prior)
         }
         // Split each recording's time across distinct genre tags to avoid inflating its weight.
         val tags = t.genresForTaste()
         tags.forEachIndexed { i, tag ->
             fun share(v: Long) = v / tags.size + if (i < v % tags.size) 1 else 0
-            genres.add(tag, share(ms), share(ever))
+            genres.add(tag, share(ms), share(ever),share(total.prior))
         }
     }
     fun build() = Taste(artists.ranked(), genres.ranked(), decades.ranked(), albums.ranked(), tempo.ranked())
@@ -156,6 +169,7 @@ suspend fun Library.listeningStats(days: Int, year: Int? = null, range:Period?=n
         if (batch.size < 2048) break
         cursor = batch.last().key
     }
+    totals.values.forEach { if(it.firstAt in period.start..period.now) hours.firstListen(it.firstAt) }
     val taste = TasteBuilder()
     val top = mutableListOf<RankedSong>()
     val forgotten = mutableListOf<RankedSong>()

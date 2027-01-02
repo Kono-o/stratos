@@ -51,13 +51,20 @@ data class PlaylistItemRow(
     val position: Int,
 )
 
-@Entity(tableName = "plays", indices = [Index("trackId"), Index("at")])
+@Entity(tableName = "plays", indices = [Index("trackId"), Index("at"), Index("eventId",unique=true), Index("pending","key")])
 data class PlayRow(
     @PrimaryKey(autoGenerate = true) val key: Long = 0,
     val trackId: String,
     val at: Long,
     val listenedMs: Long,
+    val eventId:String?=null,
+    val offsetMinutes:Int?=null,
+    @androidx.room.ColumnInfo(defaultValue="1") val pending:Boolean=true,
+    @androidx.room.ColumnInfo(defaultValue="0") val remote:Boolean=false,
 )
+
+@Entity(tableName="history_cursor")
+data class HistoryCursor(@PrimaryKey val slot:Int=1,val owner:String,val generation:String,val revision:Long=0)
 
 @Entity(tableName = "downloads")
 data class DownloadRow(
@@ -173,8 +180,22 @@ interface StratosDao {
         addItems(trackIds.mapIndexed { i, track -> PlaylistItemRow(playlistId = id, trackId = track, position = i) })
     }
 
+    @Query("SELECT * FROM history_cursor WHERE slot=1") fun historyCursor():Flow<HistoryCursor?>
+    @Query("SELECT * FROM history_cursor WHERE slot=1") suspend fun historyPosition():HistoryCursor?
+    @Upsert suspend fun moveHistory(cursor:HistoryCursor)
+    @Query("DELETE FROM history_cursor") suspend fun stopHistory()
+    @Query("DELETE FROM plays WHERE remote=1") suspend fun dropRemotePlays()
+    @Query("UPDATE plays SET pending=1 WHERE remote=0 AND trackId LIKE 'yt:%'") suspend fun resendHistory()
+    @Query("SELECT * FROM plays WHERE pending=1 AND remote=0 AND trackId LIKE 'yt:%' ORDER BY `key` LIMIT 100")
+    suspend fun pendingPlays():List<PlayRow>
+    @Query("UPDATE plays SET pending=0 WHERE `key`=:key AND listenedMs=:ms")
+    suspend fun acknowledgePlay(key:Long,ms:Long)
+    @Query("SELECT * FROM plays WHERE eventId IN (:ids)") suspend fun playsByEvent(ids:List<String>):List<PlayRow>
+    @Query("UPDATE plays SET listenedMs=:ms WHERE eventId=:event AND remote=1 AND listenedMs<:ms")
+    suspend fun updateRemotePlay(event:String,ms:Long)
+
     @Insert suspend fun addPlay(row: PlayRow): Long
-    @Query("UPDATE plays SET listenedMs = :ms WHERE `key` = :key") suspend fun setListened(key: Long, ms: Long)
+    @Query("UPDATE plays SET listenedMs = :ms, pending=1 WHERE `key` = :key") suspend fun setListened(key: Long, ms: Long)
     @Query(
         """SELECT t.json FROM tracks t JOIN (SELECT trackId, MAX(at) AS latest FROM plays GROUP BY trackId) p
            ON p.trackId = t.id ORDER BY p.latest DESC LIMIT :limit""",
@@ -214,12 +235,6 @@ interface StratosDao {
     @Query("DELETE FROM listens") suspend fun clearDetails()
     @Query("DELETE FROM plays") suspend fun clearPlays()
 
-    @Query("""SELECT d.* FROM downloads d JOIN episodes e ON d.trackId=e.trackId
-        WHERE d.state='done' AND d.trackId LIKE 'yt:%' AND e.finished=1 AND e.updatedAt<=:cutoff AND d.at<=:cutoff
-        AND NOT EXISTS (SELECT 1 FROM saved WHERE kind='track' AND itemId=d.trackId AND removed=0)
-        AND NOT EXISTS (SELECT 1 FROM playlist_items WHERE trackId=d.trackId)""")
-    suspend fun finishedDownloads(cutoff:Long):List<DownloadRow>
-
     @Query("SELECT * FROM downloads ORDER BY at DESC") fun downloads(): Flow<List<DownloadRow>>
     @Query("SELECT * FROM downloads WHERE trackId = :id") suspend fun download(id: String): DownloadRow?
     @Query("SELECT t.json FROM downloads d JOIN tracks t ON t.id = d.trackId ORDER BY d.at DESC") fun downloadedTracks(): Flow<List<String>>
@@ -255,15 +270,27 @@ data class ListenRow(
 @Database(
     entities = [
         TrackRow::class, SavedRow::class, PlaylistRow::class, PlaylistItemRow::class,
-        EpisodeProgress::class, PlayRow::class, ListenRow::class, DownloadRow::class, LyricsRow::class,
+        HistoryCursor::class, EpisodeProgress::class, PlayRow::class, ListenRow::class, DownloadRow::class, LyricsRow::class,
     ],
-    version = 8,
+    version = 9,
 )
 abstract class StratosDb : RoomDatabase() {
     abstract fun dao(): StratosDao
 
     companion object {
         val MIGRATIONS: Array<Migration> = arrayOf(
+            object : Migration(8, 9) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE plays ADD COLUMN eventId TEXT")
+                    db.execSQL("ALTER TABLE plays ADD COLUMN offsetMinutes INTEGER")
+                    db.execSQL("ALTER TABLE plays ADD COLUMN pending INTEGER NOT NULL DEFAULT 1")
+                    db.execSQL("ALTER TABLE plays ADD COLUMN remote INTEGER NOT NULL DEFAULT 0")
+                    db.execSQL("UPDATE plays SET eventId=lower(hex(randomblob(16)))")
+                    db.execSQL("CREATE UNIQUE INDEX index_plays_eventId ON plays(eventId)")
+                    db.execSQL("CREATE INDEX index_plays_pending_key ON plays(pending,`key`)")
+                    db.execSQL("CREATE TABLE history_cursor(slot INTEGER NOT NULL PRIMARY KEY, owner TEXT NOT NULL, generation TEXT NOT NULL, revision INTEGER NOT NULL)")
+                }
+            },
             object : Migration(7, 8) {
                 override fun migrate(db: SupportSQLiteDatabase) {
                     db.execSQL("""CREATE TABLE episodes (trackId TEXT NOT NULL PRIMARY KEY, positionMs INTEGER NOT NULL,

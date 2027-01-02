@@ -1,5 +1,6 @@
 package app.stratos
 
+import app.stratos.play.CastQueue
 import android.app.Application
 import androidx.room.Room
 import app.stratos.cloud.Cloud
@@ -10,6 +11,7 @@ import app.stratos.data.StratosDb
 import app.stratos.data.Track
 import app.stratos.data.Updates
 import app.stratos.play.PlayerController
+import app.stratos.play.NetworkOutput
 import app.stratos.source.Catalog
 import app.stratos.source.Http
 import app.stratos.source.LyricsSource
@@ -40,12 +42,14 @@ class Graph(app: Application) {
 
     val prefs = Prefs(app).also { Http.networkPaused(it.settings.value.offlineMode) }
     private val db = Room.databaseBuilder(app, StratosDb::class.java, "stratos.db").addMigrations(*StratosDb.MIGRATIONS).build()
-    val library: Library = Library(app, db, scope) { cloud.requestSync() }
+    val library: Library = Library(app, db, scope, { it !in prefs.settings.value.frozenAlbums }) { cloud.requestSync() }
     val cloud: Cloud = Cloud(prefs, { library }, db, scope)
     val catalog = Catalog(library, prefs.privacy)
     val lyrics = LyricsSource(library.dao, prefs.privacy) { prefs.betterLyricsKey }
     val metadata = MetadataSource()
     val downloads = Downloads(app, library, prefs)
+    internal val castQueue by lazy { CastQueue(this) }
+    internal val output = NetworkOutput(app,library,prefs,scope)
     val updates = Updates(app, scope)
     val player = PlayerController(app, scope, library, prefs, ::say)
     private val autoTried = ConcurrentHashMap.newKeySet<String>()

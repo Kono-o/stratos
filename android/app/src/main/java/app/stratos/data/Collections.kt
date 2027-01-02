@@ -23,15 +23,31 @@ internal fun suggestedMix(hour:Int)=when(hour) {
     else -> ContextMix.EVENING
 }
 
+internal fun mixWindow(time:java.time.LocalDateTime):String =
+    (if(time.dayOfWeek.value>=6) "weekend" else "weekday") + (time.hour/3)
+
+internal fun Settings.mixChoice(time:java.time.LocalDateTime):ContextMix? {
+    if(!learnMixes) return null
+    val choices=mixChoices[mixWindow(time)].orEmpty()
+    return choices.asReversed().distinct().maxByOrNull { choice -> choices.count { it==choice } }
+        ?.let { ContextMix.entries.getOrNull(it) }
+}
+
+internal fun Settings.learnChoice(time:java.time.LocalDateTime,mix:ContextMix):Settings {
+    if(!learnMixes) return this
+    val key=mixWindow(time)
+    return copy(mixChoices=mixChoices+(key to (mixChoices[key].orEmpty()+mix.ordinal).takeLast(8)))
+}
+
 internal fun Track.mixDuration() = durationMs.takeIf { it > 0 } ?: 210_000L
 
 internal fun makeMix(
     pool: List<RuleSong>, stats: ListeningStats, context: ContextMix, minutes: Int, offline: Boolean,
-    hidden: Set<String>, links: List<List<String>>, seed: Int,
+    hidden: Set<String>, links: List<List<String>>, seed: Int, blocked:Set<String> = emptySet(),
 ): List<Pick> {
     val random = Random(seed)
     val available = pool.filter { (t, _, saved) ->
-        !t.isEpisode && t.id !in hidden && (t.isLocal || t.id.startsWith("yt:")) && (saved || (!offline && !t.isLocal))
+        !t.isEpisode && t.artistKey() !in blocked && t.id !in hidden && (t.isLocal || t.id.startsWith("yt:")) && (saved || (!offline && !t.isLocal))
     }.associateBy { it.track.id }
     val groups = mutableMapOf<String, List<String>>()
     for (link in links) {
@@ -74,7 +90,7 @@ internal fun makeMix(
         if(length<=remaining) {
             remaining-=length
             selected+=block
-        } else if(skipped.size<64) skipped+=block
+        } else if(skipped.size<1024) skipped+=block
     }
     for (block in choices) {
         if (seen.add(block.picks.first().track.artist.trim().lowercase())) fit(block) else later.add(block)
@@ -83,17 +99,18 @@ internal fun makeMix(
     // Keep the strongest picks. Try one bounded repair at the tail without splitting links.
     if(remaining>=30000 && selected.isNotEmpty()) {
         val budget=remaining+selected.last().length()
-        val lengths=skipped.map { it.length() }
+        val ordered=skipped.map { it to it.length() }.sortedBy { it.second }
         var best=remaining
         var replacement=emptyList<Block>()
-        for(i in skipped.indices) {
-            for(j in i+1 until skipped.size) {
-                val left=budget-lengths[i]-lengths[j]
-                if(left in 0 until best) {
-                    best=left
-                    replacement=listOf(skipped[i],skipped[j])
-                }
+        var lo=0
+        var hi=ordered.lastIndex
+        while(lo<hi && best>0) {
+            val left=budget-ordered[lo].second-ordered[hi].second
+            if(left in 0 until best) {
+                best=left
+                replacement=listOf(ordered[lo].first,ordered[hi].first).sortedByDescending { it.score }
             }
+            if(left<0) hi-- else lo++
         }
         if(replacement.isNotEmpty()) {
             selected.removeAt(selected.lastIndex)

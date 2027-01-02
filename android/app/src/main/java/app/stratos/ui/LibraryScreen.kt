@@ -158,13 +158,13 @@ fun LazyListScope.songs(list: List<Track>, playing: String?, states: Map<String,
     }
 
 @Composable
-fun PlayBar(tracks: List<Track>, detail: String, offline: Boolean = false) {
+fun PlayBar(tracks: List<Track>, detail: String, offline: Boolean = false, onStart:()->Unit={}) {
     val shell = LocalShell.current
     Row(Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(detail, Modifier.weight(1f), Ink.Soft, style = Type.Small)
-        IconKey(R.drawable.ic_shuffle, "Shuffle", size = 50.dp) { shell.player.play(tracks, shuffle = true, offline = offline) }
+        IconKey(R.drawable.ic_shuffle, "Shuffle", size = 50.dp) { onStart(); shell.player.play(tracks, shuffle = true, offline = offline) }
         Spacer(Modifier.width(8.dp))
-        Action("Play", icon = R.drawable.ic_play_arrow) { shell.player.play(tracks, offline = offline) }
+        Action("Play", icon = R.drawable.ic_play_arrow) { onStart(); shell.player.play(tracks, offline = offline) }
     }
 }
 

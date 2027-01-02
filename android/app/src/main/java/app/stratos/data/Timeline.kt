@@ -33,12 +33,12 @@ internal data class ListeningSession(val plays:List<TimelinePlay>) {
     }
 }
 
-/** Preserve repeated songs. A 30-minute break in the same player process starts a fresh session. */
-internal fun sessions(rows:List<TimelinePlay>):List<ListeningSession> {
+/** Preserve repeated songs. A configured break in the same player process starts a fresh session. */
+internal fun sessions(rows:List<TimelinePlay>,breakMinutes:Int=30):List<ListeningSession> {
     val groups=mutableListOf<MutableList<TimelinePlay>>()
     for(row in rows.sortedBy { it.at }) {
         val prior=groups.lastOrNull()?.last()
-        if(prior==null || prior.session!=row.session || row.at-prior.at-prior.ms>=1800000L)
+        if(prior==null || prior.session!=row.session || row.at-prior.at-prior.ms>=breakMinutes.coerceIn(1,180)*60000L)
             groups.add(mutableListOf())
         groups.last().add(row)
     }
@@ -60,7 +60,7 @@ internal fun mostPlayedPassage(plays:List<TimelinePlay>):Passage? {
     return Passage(duration*index/12,duration*(index+1)/12,buckets[index])
 }
 
-internal suspend fun Library.timeline(period:Period):List<ListeningSession> = withContext(Dispatchers.Default) {
+internal suspend fun Library.timeline(period:Period,breakMinutes:Int=30):List<ListeningSession> = withContext(Dispatchers.Default) {
     val rows=dao.timeline(period.start,period.now)
     val tracks=rows.map { it.trackId }.distinct().chunked(250).flatMap { dao.trackRows(it) }
         .mapNotNull { decodeTrack(it.json) }.associateBy { it.id }
@@ -68,5 +68,5 @@ internal suspend fun Library.timeline(period:Period):List<ListeningSession> = wi
         val t=tracks[row.trackId] ?: return@mapNotNull null
         val detail=runCatching { AppJson.decodeFromString<PlayDetail>(row.details) }.getOrNull() ?: return@mapNotNull null
         TimelinePlay(t,row.startedAt,row.listenedMs,row.sessionId,detail)
-    })
+    },breakMinutes)
 }

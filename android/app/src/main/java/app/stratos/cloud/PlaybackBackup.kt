@@ -32,7 +32,18 @@ internal fun reconcilePlayback(base:PlaybackBackup?,local:PlaybackBackup,remote:
     for(key in old.keys+local.collections.keys) {
         val value=local.collections[key]
         if(value!=old[key]) {
-            if(value==null) options.remove(key) else options[key]=value
+            val before=old[key]
+            val other=options[key]
+            when {
+                value==null -> options.remove(key)
+                before==null || other==null -> options[key]=value
+                else -> options[key]=CollectionPlayback(
+                    order=if(value.order==before.order) other.order else value.order,
+                    offline=if(value.offline==before.offline) other.offline else value.offline,
+                    linked=if(value.linked==before.linked) other.linked else value.linked,
+                    skipExplicit=if(value.skipExplicit==before.skipExplicit) other.skipExplicit else value.skipExplicit,
+                    crossfade=if(value.crossfade==before.crossfade) other.crossfade else value.crossfade)
+            }
         }
     }
     val prior=base?.groups.orEmpty().toSet()

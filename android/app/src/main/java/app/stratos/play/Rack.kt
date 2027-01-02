@@ -203,10 +203,19 @@ class Rack(private val analyse:Boolean=true) : BaseAudioProcessor() {
     @Volatile private var options: ChannelOptions? = null
     private var activeOptions: ChannelOptions? = null
     private var mixer: ChannelMix? = null
+    private var tags=emptyMap<String,String>()
+    private var replayMode=0
+    @Volatile private var replayGain=1f
+    internal fun tagGain(values:Map<String,String>) {
+        tags=values
+        replayGain=replayScale(tags,replayMode)
+    }
     @Volatile private var levelAudio=false
     private var leveler:Leveler?=null
 
     internal fun set(settings: app.stratos.data.Settings) {
+        replayMode=settings.replayGain
+        replayGain=replayScale(tags,replayMode)
         levelAudio=settings.levelAudio
         curve = if (settings.eqOn && settings.eq.any { abs(it) > .05f }) Curve(settings.eq,settings.tuning) else null
         options = ChannelOptions(settings.preampDb, settings.balance, settings.mono, settings.crossfeed)
@@ -232,6 +241,7 @@ class Rack(private val analyse:Boolean=true) : BaseAudioProcessor() {
         }
         if(!levelAudio) leveler=null
         else if(leveler==null) leveler=Leveler(format.sampleRate)
+        val scale=replayGain
         val level=leveler
         val mixChannels = mixer
         val scope = if(analyse) analyser ?: Analyser(format.sampleRate).also { analyser = it } else null
@@ -239,14 +249,14 @@ class Rack(private val analyse:Boolean=true) : BaseAudioProcessor() {
         val out = replaceOutputBuffer(input.remaining())
         val channels = format.channelCount
         while (input.remaining() >= channels * 2) {
-            var attenuation=1f
+            var attenuation=scale
             if(level!=null) {
                 var energy=0f
                 for(c in 0 until channels) {
                     val sample=input.getShort(input.position()+c*2)/32768f
                     energy+=sample*sample
                 }
-                attenuation=level.tick(energy/channels)
+                attenuation*=level.tick(energy/channels*scale*scale)
             }
             if (channels == 2 && mixChannels != null) {
                 mixChannels.process(input.short / 32768f * attenuation, input.short / 32768f * attenuation)
@@ -262,7 +272,7 @@ class Rack(private val analyse:Boolean=true) : BaseAudioProcessor() {
                 val raw = input.short
                 val sample = raw / 32768f * attenuation * (mixChannels?.gain ?: 1f)
                 val x = filter?.process(sample, c) ?: sample
-                out.putShort(if (filter == null && mixChannels == null && level==null) raw else (x * 32768f).toInt().coerceIn(-32768, 32767).toShort())
+                out.putShort(if (filter == null && mixChannels == null && level==null && scale==1f) raw else (x * 32768f).toInt().coerceIn(-32768, 32767).toShort())
                 mix += x
             }
             scope?.add(mix / channels)

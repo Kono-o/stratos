@@ -47,14 +47,28 @@ class TuningTest {
         assertEquals(listOf("1","2"),offlineAlbum("a",tracks,states).map { it.id })
     }
 
-    @Test fun automaticCleanupIsPerShowAndProtectsBookmarksAndQueue() {
-        val episode=Track("yt:1","Episode","Host",releaseType="Podcast episode",showId="show")
-        val enabled=Settings(autoShows=setOf("show"),cleanShows=setOf("show"))
-        assertTrue(canCleanEpisode(episode,enabled,emptyList()))
-        assertFalse(canCleanEpisode(episode,Settings(),emptyList()))
-        assertFalse(canCleanEpisode(episode,enabled,listOf(episode)))
-        assertFalse(canCleanEpisode(episode,enabled.copy(bookmarks=mapOf("yt:1" to listOf(10L))),emptyList()))
-        assertFalse(canCleanEpisode(episode.copy(id="local:1"),enabled,emptyList()))
-        assertFalse(canCleanEpisode(episode.copy(showId="other"),enabled,emptyList()))
+    @Test fun oldEpisodeCleanupPreferencesAreDiscarded() {
+        val settings=AppJson.decodeFromString<Settings>("""{"cleanShows":["show"],"autoShows":["show"]}""")
+        assertEquals(setOf("show"),settings.autoShows)
+        assertFalse(AppJson.encodeToString(settings).contains("cleanShows"))
+    }
+
+    @Test fun workersCannotOverwriteRemovedOrFinishedDownloads() {
+        val row=DownloadRow("yt:1","active",at=100)
+        assertTrue(ownsTransfer(row,100))
+        assertFalse(ownsTransfer(row,99))
+        assertFalse(ownsTransfer(null,100))
+        assertFalse(ownsTransfer(row.copy(state="done"),0))
+        assertFalse(ownsTransfer(row.copy(state="done"),100))
+        val folder=java.nio.file.Files.createTempDirectory("saved-music").toFile()
+        try {
+            val target=folder.resolve("song")
+            val partial=folder.resolve("song.part")
+            partial.writeText("complete")
+            publishDownload(partial,target)
+            partial.writeText("retry")
+            assertTrue(runCatching { publishDownload(partial,target) }.isFailure)
+            assertEquals("complete",target.readText())
+        } finally { folder.deleteRecursively() }
     }
 }

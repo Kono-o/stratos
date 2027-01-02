@@ -22,18 +22,15 @@ fun ShowScreen(route:ShowRoute,padding:PaddingValues){
         title(route.name)
         item {
             SettingRow("Follow show","Keep this podcast on Home",followed) {
-                prefs.update { s -> if(followed) s.copy(shows=s.shows-id,autoShows=s.autoShows-id,cleanShows=s.cleanShows-id)
+                prefs.update { s -> if(followed) s.copy(shows=s.shows-id,autoShows=s.autoShows-id)
                     else s.copy(shows=s.shows+(id to route.name)) }
                 shell.graph.downloads.schedulePins()
             }
-            if(followed) SettingRow("Save new episodes","Starts with the latest episode. Checks about every six hours.",id in settings.autoShows){
-                prefs.update { s-> if(id in s.autoShows) s.copy(autoShows=s.autoShows-id,cleanShows=s.cleanShows-id) else s.copy(autoShows=s.autoShows+id) }
+            if(followed) SettingRow("Save new episodes","Checks every six hours. Saved episodes stay until you remove them.",id in settings.autoShows){
+                prefs.update { s-> if(id in s.autoShows) s.copy(autoShows=s.autoShows-id) else s.copy(autoShows=s.autoShows+id) }
                 shell.graph.downloads.schedulePins()
             }
-            if(followed && id in settings.autoShows) SettingRow("Remove finished downloads",
-                "After seven days, remove automatic copies from this show. Keep liked, bookmarked and queued episodes.", id in settings.cleanShows) {
-                prefs.update { s -> s.copy(cleanShows=if(id in s.cleanShows) s.cleanShows-id else s.cleanShows+id) }
-            }
+
         }
         when(listing) {
             is Load.Failed -> item { Notice("Couldn’t load show",listing.message,action="Retry"){shell.reload(key)} }

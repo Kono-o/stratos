@@ -28,5 +28,5 @@ fun DownloadRow.usableFile(): java.io.File? = path?.let { java.io.File(it) }?.ta
 }
 
 internal fun offlineAlbum(id:String, tracks:List<Track>, states:Map<String,DownloadRow>):List<Track> =
-    tracks.filter { it.albumId==id && states[it.id]?.state=="done" }
+    tracks.filter { states[it.id]?.state=="done" }.mapNotNull { it.inAlbum(id) ?: it.takeIf { t -> t.albumId==id } }
         .sortedBy { it.albumSlot?.position ?: it.trackNumber ?: Int.MAX_VALUE }

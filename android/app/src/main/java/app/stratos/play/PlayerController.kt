@@ -9,6 +9,8 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import app.stratos.StratosApp
 import app.stratos.cloud.Room
+import app.stratos.cloud.compensate
+import app.stratos.cloud.pollDelay
 import app.stratos.source.HttpError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.combine
@@ -18,6 +20,7 @@ import app.stratos.data.Pick
 import app.stratos.data.DiscoveryMode
 import app.stratos.data.listeningStats
 import app.stratos.data.discover
+import app.stratos.data.artistKey
 import app.stratos.data.Prefs
 import app.stratos.data.Track
 import com.google.common.util.concurrent.MoreExecutors
@@ -39,6 +42,19 @@ data class PlayerState(
     val durationMs: Long = 0,
     val sleepAt: Long? = null,
 )
+
+internal suspend fun nextSaved(tracks:List<Track>,current:Int,saved:suspend (List<String>)->List<String>):Int? {
+    if(current !in tracks.indices) return null
+    var start=current+1
+    while(start<tracks.size) {
+        val end=minOf(start+400,tracks.size)
+        val candidates=tracks.subList(start,end).map { it.id }.filterNot { it==tracks[current].id }
+        val available=if(candidates.isEmpty()) emptySet() else saved(candidates).toHashSet()
+        for(i in start until end) if(tracks[i].id in available) return i
+        start=end
+    }
+    return null
+}
 
 const val TAPE = 120
 
@@ -132,29 +148,59 @@ class PlayerController(private val context: Context, private val scope: Coroutin
             resetUndo()
             positionState.value = 0; tape.value = tapes[item?.mediaId] ?: FloatArray(TAPE)
             if (item?.mediaId != retryId) retryId = null
+            extendIfNeeded()
         }
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if(isPlaying) extendIfNeeded()
             if (isPlaying) { failures = 0; retryId = null }
         }
         override fun onPlayerError(error: PlaybackException) {
             val c = controller ?: return
             val id = c.currentMediaItem?.mediaId ?: state.value.track?.id
             val title = state.value.track?.title ?: "this track"
-            if (prefs.settings.value.offlineMode && !offlineOnly) {
+            val index=c.currentMediaItemIndex
+            val settings=prefs.settings.value
+            val networkError=error.errorCode==PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                error.errorCode==PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+            if(settings.savedFallback && (settings.offlineMode || networkError) && !offlineOnly &&
+                following.value==null && c.playWhenReady && index>=0 && failures<2) {
+                val snapshot=queue.value
+                scope.launch(Dispatchers.Main) {
+                    val next=nextSaved(snapshot,index) { library.dao.savedIds(it) }
+                    if(controller!==c || queue.value!==snapshot || c.currentMediaItemIndex!=index ||
+                        c.currentMediaItem?.mediaId!=id || !c.playWhenReady || c.playerError==null ||
+                        following.value!=null || !prefs.settings.value.savedFallback) return@launch
+                    if(next==null || next>=c.mediaItemCount || c.getMediaItemAt(next).mediaId!=snapshot[next].id) {
+                        c.pause()
+                        notify("No saved music left in this queue.")
+                    } else {
+                        failures++
+                        notify("Continuing with saved music.")
+                        c.seekToDefaultPosition(next)
+                        c.prepare()
+                    }
+                }
+                return
+            }
+            if (settings.offlineMode && !offlineOnly) {
                 c.pause()
                 notify("Offline mode is on. Choose a saved song.")
                 return
             }
             // Stream addresses expire or get refused. Drop the saved one and give the same track a
             // second chance with a fresh lookup before treating it as a bad track.
-            if (!offlineOnly && id != null && !id.startsWith("local:") && retryId != id) {
+            if (!offlineOnly && !settings.offlineMode && id != null && !id.startsWith("local:") && retryId != id) {
+                val resume=c.currentPosition.coerceAtLeast(0)
+                val snapshot=queue.value
                 retryId = id
                 try { StratosApp.graph.catalog.invalidate(id) } catch (_: Exception) { /* best effort; the retry still re-prepares */ }
                 scope.launch(Dispatchers.Main) {
                     delay(500)
                     val player = controller ?: return@launch
                     if (player.currentMediaItem?.mediaId != id || !player.playWhenReady || player.isPlaying) return@launch
-                    player.seekToDefaultPosition(player.currentMediaItemIndex)
+                    if(player!==c || queue.value!==snapshot || player.currentMediaItemIndex!=index ||
+                        player.playerError==null || prefs.settings.value.offlineMode) return@launch
+                    player.seekTo(index,resume)
                     player.prepare()
                     player.play()
                 }
@@ -210,9 +256,19 @@ class PlayerController(private val context: Context, private val scope: Coroutin
                 return@launch
             }
             val available = selected?.map(tracks::get) ?: tracks
+            val priority=if(shuffled && settings.shufflePriority!=0 && !request.active) {
+                kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    val history=library.dao.playCounts().first().associateBy { it.trackId }
+                    val cutoff=System.currentTimeMillis()-30*Library.DAY
+                    available.mapNotNullTo(hashSetOf()) { t ->
+                        val last=history[t.id]?.latest
+                        t.id.takeIf { if(settings.shufflePriority==1) last==null else last!=null && last<cutoff }
+                    }
+                }
+            } else emptySet()
             val order = kotlinx.coroutines.withContext(Dispatchers.Default) {
                 if (prefs.privacy.canRecord(request.generation)) library.remember(available)
-                QueueOrder.plan(available, groups, shuffled, options.balanced(settings.balancedShuffle), spacing = settings.artistSpacing)
+                QueueOrder.plan(available, groups, shuffled, options.balanced(settings.balancedShuffle), spacing = settings.artistSpacing,priority=priority)
             }
             val ordered = order.map(available::get)
             val start = if (shuffled || playAll) 0 else order.indexOf(startAt).coerceAtLeast(0)
@@ -222,7 +278,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
             session { c ->
                 saveJob?.cancel()
                 resetUndo()
-                pickReasons.value=emptyMap()
+                pickReasons.value=priority.associateWith { if(settings.shufflePriority==1) "Unplayed" else "Last heard over 30 days ago" }
                 queueVersion++
                 collection = collectionId
                 offlineOnly = savedOnly
@@ -236,6 +292,43 @@ class PlayerController(private val context: Context, private val scope: Coroutin
                 read(c)
             }
         }
+    }
+
+    suspend fun sendQueue() {
+        val c=controller ?: error("Player unavailable")
+        val before=snapshot(c) ?: error("Start playback first")
+        check(following.value==null) { "Leave the listening party before sending your queue" }
+        val version=queueVersion
+        val transfer=app.stratos.cloud.TransferQueue.capture(before.tracks,before.current,c.currentPosition,before.pins,c.playWhenReady,c.repeatMode,before.ranks)
+        StratosApp.graph.cloud.sendQueue(transfer)
+        if(version==queueVersion && snapshot(c)==before && transfer.playing && prefs.privacy.canSaveQueue()) c.pause()
+    }
+
+    suspend fun receiveQueue(transfer:app.stratos.cloud.Handoff) {
+        val c=controller ?: error("Player unavailable")
+        val user=prefs.session.value?.token ?: error("Sign in first")
+        val version=queueVersion
+        val privacy=prefs.privacy.session.value
+        val data=transfer.data
+        val tracks=data.tracks.map { it.track() }
+        val existing=tracks.map { it.id }.distinct().chunked(300).flatMap { library.dao.trackRows(it) }
+            .mapNotNull { app.stratos.data.decodeTrack(it.json) }.associateBy { it.id }
+        val restored=tracks.map { t -> existing[t.id]?.takeIf { it.isEpisode==t.isEpisode } ?: t }
+        fun valid()=version==queueVersion && controller===c && prefs.session.value?.token==user &&
+            !prefs.settings.value.offlineMode && prefs.privacy.canRecord(privacy.generation)
+        check(valid()) { "Playback changed. Try again." }
+        StratosApp.graph.cloud.claimQueue(transfer)
+        check(valid()) { "Playback changed during handoff. Send the queue again." }
+        acceptCarQueue(restored,false,null)
+        pinned.value=data.pins
+        originalPositions=data.ranks
+        c.repeatMode=data.repeat
+        c.shuffleModeEnabled=false
+        c.setMediaItems(restored.map { it.toMediaItem() },data.index,data.positionMs)
+        c.prepare()
+        c.playWhenReady=data.playing
+        read(c)
+        scope.launch { if(prefs.privacy.canRecord(privacy.generation)) library.remember(restored) }
     }
 
     internal fun acceptCarQueue(tracks: List<Track>, offline: Boolean, collectionId: String?) {
@@ -259,6 +352,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
 
     internal fun leaveRoom(id:String) {
         if (following.value?.id!=id) return
+        if(prefs.interruptedRoom==id) prefs.interruptedRoom=null
         following.value=null
         partyJob?.cancel()
         partyJob=null
@@ -270,6 +364,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
         val token=prefs.session.value?.token ?: return
         if (!room.live || !room.accepted || prefs.privacy.active || prefs.settings.value.offlineMode) return
         following.value?.let { leaveRoom(it.id) }
+        prefs.interruptedRoom=room.id
         following.value=room
         partyJob=scope.launch(Dispatchers.Main) {
             val guard=launch {
@@ -283,15 +378,16 @@ class PlayerController(private val context: Context, private val scope: Coroutin
             try {
                 while(following.value?.id==room.id && prefs.session.value?.token==token) {
                     try {
+                        val requested=android.os.SystemClock.elapsedRealtime()
                         val next=StratosApp.graph.cloud.room(room.id)
                         if(following.value?.id!=room.id || prefs.session.value?.token!=token || !next.accepted) break
                         val time=android.os.SystemClock.elapsedRealtime()
                         if(next.playing) idleSince=time
                         else if(time-idleSince>=300000L) { notify("Left idle listening room"); break }
                         following.value=next
-                        followRoom(next)
+                        followRoom(next.compensate(time-requested))
                         retries=0
-                        delay(if(next.playing) 3000 else 6000)
+                        delay(next.pollDelay())
                     } catch(e:CancellationException) { throw e }
                     catch(e:java.io.IOException) {
                         if((e is HttpError && e.code in listOf(401,403,404)) || ++retries>4) {
@@ -327,7 +423,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
             c.repeatMode = Player.REPEAT_MODE_OFF
             c.setMediaItem(tracks.single().toMediaItem(),room.position)
             c.prepare()
-        } else if (c.playbackState != Player.STATE_BUFFERING && kotlin.math.abs(c.currentPosition-room.position) > 1500) c.seekTo(room.position)
+        } else if (c.playbackState != Player.STATE_BUFFERING && kotlin.math.abs(c.currentPosition-room.position) > 650) c.seekTo(room.position)
         c.playWhenReady = room.playing
     }
 
@@ -413,7 +509,28 @@ class PlayerController(private val context: Context, private val scope: Coroutin
         }
     }
 
-    suspend fun refreshUpcoming(source:QueueSource=QueueSource.LIBRARY) {
+    private var extendedAt:Pair<Long,Int>?=null
+    private fun canExtend(c:MediaController)=prefs.settings.value.autoQueue && !prefs.privacy.active &&
+        prefs.privacy.canSaveQueue() && following.value==null && c.repeatMode==Player.REPEAT_MODE_OFF &&
+        collection?.startsWith("album:")!=true && collection?.startsWith("room:")!=true &&
+        c.isPlaying && c.mediaItemCount in 1..1992 && c.mediaItemCount-c.currentMediaItemIndex<=3 &&
+        queue.value.getOrNull(c.currentMediaItemIndex)?.isEpisode==false
+
+    private fun extendIfNeeded() {
+        val c=controller ?: return
+        if(!canExtend(c)) return
+        val key=queueVersion to c.currentMediaItemIndex
+        if(extendedAt==key) return
+        extendedAt=key
+        scope.launch(Dispatchers.Main) {
+            if(!canExtend(c) || extendedAt!=key) return@launch
+            try { refreshUpcoming(extend=true) }
+            catch(e:CancellationException) { throw e }
+            catch(_:Exception) { /* A missing suggestion must never interrupt the active track. */ }
+        }
+    }
+
+    suspend fun refreshUpcoming(source:QueueSource=QueueSource.LIBRARY,extend:Boolean=false) {
         val c=controller ?: return
         val before=snapshot(c) ?: return
         val token=queueVersion
@@ -431,7 +548,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
             val picks=when(source) {
                 QueueSource.EXPLORE,QueueSource.REVISIT -> library.discover(library.listeningStats(30),emptyList(),seed,
                     if(source==QueueSource.EXPLORE) DiscoveryMode.EXPLORE else DiscoveryMode.RETURN,
-                    local,hidden+before.tracks.map { it.id },settings.tastes)
+                    local,hidden+before.tracks.map { it.id },settings.tastes,settings.hiddenArtists)
                 QueueSource.RADIO -> StratosApp.graph.catalog.radio(seed).map { Pick(it,"Radio from ${seed.title}") }
                 QueueSource.LIBRARY -> library.discoveryPool().filter { !local || it.offline }.map { it.track }
                     .shuffled().sortedByDescending { t ->
@@ -441,12 +558,14 @@ class PlayerController(private val context: Context, private val scope: Coroutin
                         seed.artist==t.artist -> "Same artist as ${seed.title}"
                         else -> "From your library"
                     }) }
-            }.filter { it.track.id !in hidden && (options?.skipExplicit!=true || it.track.explicit!=true) }
-            val result=before.refresh(picks.map { it.track },groups)
-            val added=result.tracks.indices.filter { result.tracks[it].id!=before.tracks[it].id }
+            }.filter { it.track.id !in hidden && it.track.artistKey() !in settings.hiddenArtists && (options?.skipExplicit!=true || it.track.explicit!=true) }
+            val candidates=picks.map { it.track }
+            val result=if(extend) before.extend(candidates,groups) else before.refresh(candidates,groups)
+            val added=result.tracks.indices.filter { result.tracks[it].id!=before.tracks.getOrNull(it)?.id }
                 .mapTo(hashSetOf()) { result.tracks[it].id }
             result to picks.filter { it.track.id in added }.associate { it.track.id to it.reason }
         }
+        if(extend && (!canExtend(c) || before==after || snapshot(c)!=before || token!=queueVersion)) return
         if(token!=queueVersion || snapshot(c)!=before || privacy!=prefs.privacy.session.value || groups!=links ||
             settings.collections[collection]!=options || local!=(offlineOnly || prefs.settings.value.offlineMode || prefs.privacy.active))
             return notify("Your queue changed. Try again.")
@@ -454,7 +573,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
         applyEdit(c,before,after)
         val ids=after.tracks.mapTo(hashSetOf()){it.id}
         pickReasons.value=pickReasons.value.filterKeys { it in ids }+reasons
-        notify("Refreshed ${reasons.size} · Pinned and linked songs kept")
+        if(!extend) notify("Refreshed ${reasons.size} · Pinned and linked songs kept")
     }
 
     fun undoQueueEdit() = session { c ->

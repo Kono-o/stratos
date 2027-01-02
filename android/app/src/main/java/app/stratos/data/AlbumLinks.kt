@@ -7,6 +7,22 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class AlbumSlot(val release: String, val position: Int, val size: Int, val edition: String)
 
+@Serializable
+data class AlbumMembership(val slot:AlbumSlot,val title:String)
+
+internal fun Track.inAlbum(release:String):Track? {
+    if(albumSlot?.release==release) return this
+    val member=otherAlbums.firstOrNull { it.slot.release==release } ?: return null
+    return copy(albumId=release,album=member.title,albumSlot=member.slot,
+        trackNumber=member.slot.position,trackCount=member.slot.size)
+}
+
+internal fun memberships(primary:String,old:Track?,fresh:Track):List<AlbumMembership> =
+    listOfNotNull(old,fresh).flatMap { t ->
+        listOfNotNull(t.albumSlot?.let { AlbumMembership(it,t.album.orEmpty().take(400)) })+t.otherAlbums
+    }.filter { it.slot.release!=primary && it.slot.release.startsWith("yt:MPREb_") }
+        .distinctBy { it.slot.release }.take(8)
+
 private fun edition(ids: List<String>) = UUID.nameUUIDFromBytes(ids.joinToString("\n").toByteArray()).toString()
 
 internal fun List<Track>.withAlbumSlots(release: String): List<Track> {
@@ -48,31 +64,49 @@ internal data class AlbumLink(val release: String, val positions: List<Int>, val
 internal fun albumLinks(tracks: List<Track>): List<AlbumLink> {
     val groups = mutableMapOf<String, MutableList<Int>>()
     for ((i, t) in tracks.withIndex()) {
+        if(t.id.startsWith("yt:")) {
+            val releases=(listOfNotNull(t.albumSlot?.release)+t.otherAlbums.map { it.slot.release }).distinct()
+            for(id in releases) if(id.startsWith("yt:MPREb_")) groups.getOrPut(id){ mutableListOf() }.add(i)
+            continue
+        }
         val release = when {
-            t.isLocal && !t.album.isNullOrBlank() && (t.discNumber ?: 1) == 1 && (t.discCount ?: 1) == 1 -> {
+            t.isLocal && !t.album.isNullOrBlank() -> {
                 val artist = (t.albumArtist ?: t.artist).trim().lowercase()
                 if (artist.isEmpty() || artist == "unknown artist") continue
                 "local:${listOf(artist, t.album.trim().lowercase(), t.releaseYear).joinToString("\u0000")}"
             }
-            t.id.startsWith("yt:") -> t.albumSlot?.release?.takeIf { it.startsWith("yt:MPREb_") } ?: continue
             else -> continue
         }
         groups.getOrPut(release) { mutableListOf() }.add(i)
     }
-    return groups.mapNotNull { (release, indices) ->
+    val matches=groups.mapNotNull { (release, indices) ->
         val size = indices.size
         if (size !in 2..2000) return@mapNotNull null
         val local = release.startsWith("local:")
-        val sorted = indices.map { tracks[it] }.sortedBy { if (local) it.trackNumber else it.albumSlot?.position }
+        val songs=indices.map { if(local) tracks[it] else tracks[it].inAlbum(release) ?: return@mapNotNull null }
+        val sorted = if(local) songs.sortedWith(compareBy<Track>{it.discNumber ?: 1}.thenBy { it.trackNumber })
+            else songs.sortedBy { it.albumSlot?.position }
         if (sorted.distinctBy { it.id }.size != size) return@mapNotNull null
-        val version = if (local) "" else edition(sorted.map { it.id })
-        for ((i, t) in sorted.withIndex()) {
-            if (local) {
-                if (t.trackNumber != i + 1 || t.trackCount != size) return@mapNotNull null
-            } else if (t.albumSlot != AlbumSlot(release, i + 1, size, version)) return@mapNotNull null
+        if(local) {
+            val discs=sorted.groupBy { it.discNumber ?: 1 }
+            if(discs.keys.toList()!=(1..discs.size).toList() ||
+                sorted.any { (it.discCount ?: 1)!=discs.size }) return@mapNotNull null
+            for(disc in discs.values) {
+                if(disc.withIndex().any { (i,t) -> t.trackNumber!=i+1 || t.trackCount!=disc.size }) return@mapNotNull null
+            }
+        } else {
+            val version=edition(sorted.map { it.id })
+            if(sorted.withIndex().any { (i,t) -> t.albumSlot!=AlbumSlot(release,i+1,size,version) }) return@mapNotNull null
         }
         AlbumLink(release, indices, sorted)
     }
+    // One visible card per occurrence. Never hide the same track under two headings.
+    val claimed=hashSetOf<Int>()
+    return matches.sortedWith(compareByDescending<AlbumLink> { it.contiguous }
+        .thenByDescending { it.positions.size }.thenBy { it.release })
+        .filter { link -> link.positions.none { it in claimed } && claimed.addAll(link.positions) }
+        .sortedBy { it.start }
+
 }
 
 internal fun additions(existing: List<Track>, incoming: List<Track>, repeats: Boolean): List<Track> {

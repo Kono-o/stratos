@@ -11,6 +11,9 @@ import app.stratos.data.SmartOrder
 import app.stratos.data.HistoryPreset
 import app.stratos.data.evidence
 import app.stratos.data.SmartRule
+import app.stratos.data.Condition
+import app.stratos.data.ConditionGroup
+import app.stratos.data.MatchField
 import app.stratos.data.Track
 import app.stratos.data.smartSections
 import app.stratos.data.MAX_SECTIONS
@@ -105,6 +108,7 @@ private fun EditSection(playlist: PlaylistRow, sections: List<SmartRule>, index:
                 rule.playedWithinDays != null && rule.maxPlays == 0 -> "Unplayed songs cannot have a recent play."
                 rule.playedWithinDays != null && rule.playedWithinDays <= (rule.restDays ?: 0) -> "Played within must be longer than the rest period."
                 rule.needsDates && listOfNotNull(rule.playedWithinDays, rule.restDays, rule.skipRestDays).any { it !in 1..3650 } -> "Choose between 1 and 3,650 days."
+                rule.groups.any { !it.valid } -> "Enter a value for each condition or remove the empty condition."
                 else -> "Check year, tempo and play ranges, song limit and minutes."
             }, style = Type.Body, color = if (valid) Ink.Text else Ink.Needle)
         Field(draft.artist, { draft = draft.copy(artist = it.take(100)) }, "Artist contains")
@@ -114,6 +118,29 @@ private fun EditSection(playlist: PlaylistRow, sections: List<SmartRule>, index:
             Field(from, { from = it.filter(Char::isDigit).take(4) }, "From year", Modifier.weight(1f), keyboard = numbers)
             Field(to, { to = it.filter(Char::isDigit).take(4) }, "To year", Modifier.weight(1f), keyboard = numbers)
         }
+    }
+    if(draft.groups.size>1) Tabs(listOf("All groups","Any group"),if(draft.anyGroup) 1 else 0) {
+        draft=draft.copy(anyGroup=it==1)
+    }
+    draft.groups.forEachIndexed { index,group ->
+        fun update(items:List<Condition>,any:Boolean=group.any) {
+            val groups=draft.groups.toMutableList()
+            if(items.isEmpty()) groups.removeAt(index) else groups[index]=ConditionGroup(items,any)
+            draft=draft.copy(groups=groups)
+        }
+        SectionTitle("Group ${index+1}",action="Remove"){update(emptyList())}
+        Tabs(listOf("All conditions","Any condition"),if(group.any) 1 else 0){ update(group.conditions,it==1) }
+        group.conditions.forEachIndexed { i,condition ->
+            fun change(value:Condition) = update(group.conditions.toMutableList().apply { set(i,value) })
+            Tabs(MatchField.entries.map { it.label },condition.field.ordinal) { change(condition.copy(field=MatchField.entries[it])) }
+            Field(condition.text,{change(condition.copy(text=it.take(100)))},condition.field.label+if(condition.exclude)" excludes" else " contains")
+            SettingRow("Exclude matches",null,condition.exclude) { change(condition.copy(exclude=!condition.exclude)) }
+            SettingRow("Remove condition"){update(group.conditions.filterIndexed { j,_ -> j!=i })}
+        }
+        if(group.conditions.size<8) SettingRow("Add condition to group ${index+1}") { update(group.conditions+Condition()) }
+    }
+    if(draft.groups.size<6) SettingRow("Add condition group","Combine alternatives and exclusions with the filters above") {
+        draft=draft.copy(groups=draft.groups+ConditionGroup(listOf(Condition())))
     }
     SettingRow("Listening history", if (draft.needsDates) draft.description else "Quick rules, recent plays and skips",
         icon = app.stratos.R.drawable.ic_history) { history = !history }

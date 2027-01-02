@@ -25,6 +25,9 @@ internal fun <T> rotation(items:List<T>,cursor:Int,limit:Int=10):List<T> {
     return List(minOf(limit,items.size)){items[(cursor.coerceAtLeast(0)%items.size+it)%items.size]}
 }
 
+internal fun Settings.releaseTarget(id:String)=releasePlaylist?.takeUnless { id in excludedReleases }
+internal fun Settings.alertFor(id:String)=releaseAlerts && id !in mutedReleases
+
 internal class Subscriptions(val context:Context,val graph:Graph) {
     private val store=context.getSharedPreferences("subscriptions",Context.MODE_PRIVATE)
     private val settings get()=graph.prefs.settings.value
@@ -45,7 +48,7 @@ internal class Subscriptions(val context:Context,val graph:Graph) {
                 val previous=store.getString(id,null)?.split(',')
                 val new=newEpisodes(previous,tracks)
                 val unfinished=new.filter { graph.library.dao.episode(it.id)?.finished!=true }
-                if(unfinished.isNotEmpty()) graph.downloads.save(unfinished,automatic=true,subscribedShow=id)
+                if(unfinished.isNotEmpty()) graph.downloads.save(unfinished,automatic=true)
                 store.edit { putString(id,tracks.joinToString(","){it.id}) }
             } catch(e:CancellationException){throw e}
             catch(_:Exception){ /* Retry this subscription at its next scheduled check. */ }
@@ -63,14 +66,14 @@ internal class Subscriptions(val context:Context,val graph:Graph) {
                 if(albums.isEmpty() || paused || !checkArtists) continue
                 val known=store.getStringSet(artist.id,null)
                 val fresh=albums.filter { known!=null && it.id !in known && it.artistId==artist.id }
-                val destination=settings.releasePlaylist
+                val destination=settings.releaseTarget(artist.id)
                 val pending=fresh.map { it.id }.toMutableSet()
                 if(destination!=null) {
                     for(album in fresh.take(3)) {
-                        if(paused || destination!=settings.releasePlaylist) return
+                        if(paused || destination!=settings.releaseTarget(artist.id)) return
                         try {
                             val tracks=graph.catalog.album(album.id).second
-                            if(paused || destination!=settings.releasePlaylist) return
+                            if(paused || destination!=settings.releaseTarget(artist.id)) return
                             graph.library.addToPlaylist(destination,tracks,privateOnly=true)
                             pending.remove(album.id)
                         } catch(e:CancellationException){throw e}
@@ -78,7 +81,7 @@ internal class Subscriptions(val context:Context,val graph:Graph) {
                     }
                 } else pending.clear()
                 val completed=fresh.filter { it.id !in pending }
-                if(completed.isNotEmpty() && settings.releaseAlerts) notify(artist,completed)
+                if(completed.isNotEmpty() && settings.alertFor(artist.id)) notify(artist,completed)
                 store.edit { putStringSet(artist.id,(albums.map { it.id }.filterNot { it in pending }+known.orEmpty()).distinct().take(250).toSet()) }
             } catch(e:CancellationException){throw e}
             catch(_:Exception){ /* A failed artist must not stall other checks. */ }

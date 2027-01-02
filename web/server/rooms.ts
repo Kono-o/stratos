@@ -1,19 +1,28 @@
+import {rule} from "./rules.ts";
 import { z } from "zod";
 import { HTTPException } from "hono/http-exception";
 import { query } from "./db.ts";
 
 const video = z.string().regex(/^yt:[\w-]{11}$/);
 const song = z.strictObject({ id: video, title:z.string().trim().min(1).max(400), artist:z.string().max(400),
+  genre:z.string().max(100).optional(),decade:z.int().min(1000).max(2090).multipleOf(10).optional(),
   durationMs:z.int().min(0).max(604800000).default(0) });
 export const createRoom = z.strictObject({ name:z.string().trim().min(1).max(60),
   kind:z.enum(["playlist","party","blend","device"]), guest:z.string().max(60).default(""), editor:z.boolean().default(true) });
+const profile=z.array(z.strictObject({
+  category:z.enum(["Artist","Genre","Era"]),label:z.string().trim().min(1).max(100),percent:z.int().min(1).max(100)
+})).min(1).max(15).refine(values=>new Set(values.map(v=>v.category+"|"+v.label.toLowerCase())).size===values.length &&
+  ["Artist","Genre","Era"].every(kind=>values.filter(v=>v.category===kind).length<=5));
+type Profile=z.infer<typeof profile>;
 export const editRoom = z.strictObject({
-  revision:z.int().positive(), member:z.string().trim().max(60).optional(),action:z.enum(["offerHost","cancelHost","acceptHost","invite","revoke","accept","close","append","remove","up","vote","undo","picks","play","pause","editor","listener"]),
-  tracks:z.array(song).min(1).max(50).optional(), id:video.optional(), position:z.int().min(0).max(604800000).default(0)
-});
+  revision:z.int().positive(), member:z.string().trim().max(60).optional(),action:z.enum(["offerHost","cancelHost","acceptHost","invite","revoke","accept","close","taste","forgetTaste","rules","replace","link","unlink","append","remove","up","vote","undo","picks","play","pause","editor","listener"]),
+  profile:profile.optional(),sections:z.array(rule).max(12).optional(),
+  tracks:z.array(song).min(1).max(200).optional(), id:video.optional(), position:z.int().min(0).max(604800000).default(0)
+}).refine(e=>e.action==="replace" || (e.tracks?.length??0)<=50);
 type Song = z.infer<typeof song>;
 type State = Omit<z.infer<typeof createRoom>,"guest"> & {
-  hostOffer?:string, scores?:number[],
+  hostTaste?:Profile,guestTaste?:Profile,
+  sections?:z.infer<typeof rule>[], links?:string[], previousLinks?:string[], hostOffer?:string, scores?:number[],
   members?:Record<string,{handle:string,accepted:boolean,editor:boolean}>,
   accepted:boolean, tracks:Song[], previous?:Song[], own:Song[], other:Song[], votes:Record<string,string[]>,
   current:string, position:number, playing:boolean, started:number, history:string[]
@@ -49,12 +58,29 @@ function view(room:Room, summary=false) {
   if(summary || !base.accepted && !mine) return base;
   const overlap=s.own.filter(t=>s.other.some(x=>x.id===t.id)).length;
   const offered=s.hostOffer && s.members?.[s.hostOffer]?.accepted;
-  const artists=new Set(s.own.map(t=>t.artist.trim().toLowerCase()).filter(Boolean));
-  const sharedArtists= s.kind==="blend" && s.tracks.length ? [...new Set(s.other.map(t=>t.artist.trim()).filter(a=>artists.has(a.toLowerCase())).map(a=>a.toLowerCase()))] : [];
-  return {...base,hostOffer:offered && mine?s.members![s.hostOffer!].handle:null,
-    canAcceptHost:!!offered && s.hostOffer===room.viewer,sharedArtists,scores:s.scores??[],members:Object.values(s.members??{}).filter(m=>mine||m.accepted),tracks:s.tracks,history:s.history,undo:!!s.previous,...timeline(s),
+  function intersection<T>(labels:(song:Song)=>T|undefined) {
+    if(s.kind!=="blend" || !s.tracks.length) return [];
+    const own = new Set(s.own.map(labels));
+    return [...new Set(s.other.map(labels).filter(value=>value!==undefined && value!=="" && own.has(value)))];
+  }
+  const sharedArtists=intersection(t=>t.artist.trim().toLowerCase());
+  const sharedGenres=intersection(t=>t.genre?.trim().toLowerCase());
+  const sharedDecades=intersection(t=>t.decade);
+  const yours=mine?s.hostTaste:s.guestTaste;
+  const peer=mine?s.guestTaste:s.hostTaste;
+  return {...base,yourTaste:yours??[],peerTaste:yours && peer?peer:[],hostOffer:offered && mine?s.members![s.hostOffer!].handle:null,
+    canAcceptHost:!!offered && s.hostOffer===room.viewer,sharedArtists,sharedGenres,sharedDecades,scores:s.scores??[],members:Object.values(s.members??{}).filter(m=>mine||m.accepted),tracks:s.tracks,sections:s.sections??[],links:s.links??[],history:s.history,undo:!!s.previous,...timeline(s),
     votes:Object.fromEntries(Object.entries(s.votes).map(([k,v])=>[k,v.length])),
     compatibility:s.own.length && s.other.length ? Math.round(100*overlap/s.tracks.length) : -1};
+}
+// Only return shared rules for requested rooms still visible to this accepted member.
+export async function watchedRules(uid:string,ids:string[]) {
+  if(!ids.length) return [];
+  return query<{id:string,sections:z.infer<typeof rule>[]}>(
+    `select r.id,coalesce(r.state->'sections','[]'::jsonb) as sections ${visible}
+       and r.id=any($2::uuid[]) and r.state->>'kind'='playlist'
+       and (r.owner_id=$1 or r.state->'members'->$1->>'accepted'='true'
+           or (r.guest_id=$1 and not (r.state ? 'members') and r.state->>'accepted'='true'))`,[uid,ids]);
 }
 export async function roomList(uid:string) {
   // A list refresh needs no track metadata, voting details or prior revisions.
@@ -117,7 +143,27 @@ export async function updateRoom(uid:string,id:string,e:z.infer<typeof editRoom>
   Object.assign(s,timeline(s),{started:Date.now()});
   const index=s.tracks.findIndex(t=>t.id===e.id);
   const role=uid;
+  let detail:string=e.action;
   switch(e.action) {
+    case "taste":
+    case "forgetTaste": {
+      if(s.kind!=="blend" || !s.accepted) throw deny();
+      const key=r.mine?"hostTaste":"guestTaste";
+      if(e.action==="forgetTaste") {delete s[key];detail="withdrew taste profile";}
+      else {
+        if(!e.profile) throw invalid();
+        s[key]=e.profile;
+        detail="shared a taste profile";
+      }
+      break;
+    }
+    case "rules": {
+      if(s.kind!=="playlist" || (!r.mine && !(member?.editor??s.editor))) throw deny();
+      if(!e.sections) throw invalid();
+      s.sections=e.sections;
+      detail=e.sections.length?"shared "+e.sections.length+" smart sections":"cleared shared rules";
+      break;
+    }
     case "offerHost": {
       if(!r.mine || !members || s.kind!=="party") throw deny();
       const key=Object.keys(members).find(k=>members[k].accepted && members[k].handle===e.member);
@@ -196,21 +242,49 @@ export async function updateRoom(uid:string,id:string,e:z.infer<typeof editRoom>
       if(e.action==="undo"){
         if(!r.mine || !s.previous) throw deny();
         s.tracks=s.previous;delete s.previous;
+        s.links=s.previousLinks??[];delete s.previousLinks;
       } else {
         s.previous=s.tracks.slice();
-        if(e.action==="append"){
+        // A link is the ID immediately before a protected boundary in this queue.
+        const links=new Set(s.links);
+        s.previousLinks=[...links];
+        const start=(i:number)=>{while(i>0 && links.has(s.tracks[i-1].id)) i--;return i};
+        const first=start(index);
+        let end=index;
+        while(end>=0 && end<s.tracks.length-1 && links.has(s.tracks[end].id)) end++;
+        if(e.action==="replace"){
+          if(s.kind!=="playlist" || !e.tracks || new Set(e.tracks.map(t=>t.id)).size!==e.tracks.length) throw invalid();
+          const next=new Map(e.tracks.map((t,i)=>[t.id,i]));
+          for(const [i,t] of s.tracks.entries()) if(links.has(t.id)){
+            const a=next.get(t.id), b=next.get(s.tracks[i+1].id);
+            if(a===undefined && b===undefined) links.delete(t.id);
+            else if(a===undefined || b!==a+1) throw new HTTPException(409,{message:"Keep linked songs together or unlink them first."});
+          }
+          s.tracks=e.tracks;
+          detail="published "+s.tracks.length+" songs";
+        } else if((e.action==="link" || e.action==="unlink") && index>=0 && index+1<s.tracks.length){
+          const key=s.tracks[index].id;
+          if(e.action==="link") links.add(key); else links.delete(key);
+          detail=(e.action==="link"?"linked ":"unlinked ")+s.tracks[index].title.slice(0,80)+" → "+s.tracks[index+1].title.slice(0,80);
+        } else if(e.action==="append"){
           if(!e.tracks) throw invalid();
           for(const t of e.tracks) if(!s.tracks.some(x=>x.id===t.id)) s.tracks.push(t);
           if(s.tracks.length>200) throw invalid();
-        } else if(e.action==="remove" && index>=0) s.tracks.splice(index,1);
-        else if(e.action==="up" && index>0) s.tracks.splice(index-1,0,...s.tracks.splice(index,1));
-        else throw invalid();
+          detail="added "+(s.tracks.length-s.previous.length)+" · "+e.tracks[0].title.slice(0,80);
+        } else if((e.action==="remove" || e.action==="up") && index>=0){
+          if(e.action==="up" && !first) throw invalid();
+          const block=s.tracks.splice(first,end-first+1);
+          if(e.action==="remove") for(const t of block) links.delete(t.id);
+          else s.tracks.splice(start(first-1),0,...block);
+          detail=(e.action==="remove"?"removed ":"moved up ")+block[0].title.slice(0,80)+(block.length>1?" + "+(block.length-1):"");
+        } else throw invalid();
+        s.links=[...links];
       }
       if(!s.tracks.some(t=>t.id===s.current)){s.playing=false;s.current="";s.position=0;}
       for(const k of Object.keys(s.votes)) if(!s.tracks.some(t=>t.id===k)) delete s.votes[k];
     }
   }
-  s.history=[actor+" · "+e.action,...s.history].slice(0,20);
+  s.history=["v"+(r.revision+1)+" · "+actor+" · "+detail,...s.history].slice(0,20);
   await write();
   return view({...r,revision:r.revision+1});
 }

@@ -99,6 +99,9 @@ fun SettingsScreen(padding: PaddingValues) {
                 SettingRow("Offline mode", "Use saved music and pause network requests, downloads and sync", s.offlineMode) {
                     shell.graph.setOffline(!s.offlineMode)
                 }
+                SettingRow("Continue with saved music","On connection failure, jump to the next saved song in this queue.",s.savedFallback) {
+                    shell.graph.prefs.update { it.copy(savedFallback=!it.savedFallback) }
+                }
                 SettingRow("Incognito", "Pause listening and search history until you turn this off or the app process ends. The queue won’t be saved. Likes, downloads and messages still work. Providers still receive requests.", mode.active) {
                     shell.setPrivate(!mode.active)
                 }
@@ -297,6 +300,12 @@ fun SoundScreen(padding: PaddingValues) {
                     prefs.update { it.copy(crossfade=seconds[i]) }
                 }
                 Text("Keeps albums, linked pairs and spoken episodes intact.",Modifier.padding(Gutter),style=Type.Small,color=Ink.Soft)
+                Text("ReplayGain",Modifier.padding(Gutter),style=Type.Body)
+                Tabs(listOf("Off","Track","Album"),s.replayGain.coerceIn(0,2)) { mode ->
+                    prefs.update { it.copy(replayGain=mode) }
+                }
+                Text("Uses embedded gain and peak tags. Album mode falls back to track gain. Untagged audio stays unchanged.",
+                    Modifier.padding(Gutter),style=Type.Small,color=Ink.Soft)
                 SettingRow("Adaptive volume","Reduce sustained loud passages without boosting quiet recordings. Uses average signal level.",s.levelAudio) {
                     prefs.update { it.copy(levelAudio=!it.levelAudio) }
                 }
@@ -320,12 +329,20 @@ fun SoundScreen(padding: PaddingValues) {
                     }
                 }
                 SettingRow("Reset output", "Restore stereo, centered balance and 0 dB preamp. Keep the equaliser.") {
-                    prefs.update { it.copy(levelAudio=false, preampDb = 0, mono = false, balance = 0, crossfeed = 0) }
+                    prefs.update { it.copy(replayGain=0,levelAudio=false, preampDb = 0, mono = false, balance = 0, crossfeed = 0) }
                 }
             }
         }
         item("sequence") {
             Group("Queue order") {
+                SettingRow("Keep playing","Add up to eight library suggestions near the end. Skips albums, podcasts, repeat, rooms and incognito.",s.autoQueue) {
+                    prefs.update { it.copy(autoQueue=!it.autoQueue) }
+                }
+                Text("Play first in new shuffled queues",Modifier.padding(Gutter),style=Type.Body)
+                Tabs(listOf("Any song","Unplayed","Forgotten"),s.shufflePriority.coerceIn(0,2)) { i ->
+                    prefs.update { it.copy(shufflePriority=i) }
+                }
+                Text("Forgotten songs were last heard over 30 days ago. Links and artist spacing still apply.",Modifier.padding(Gutter),style=Type.Small,color=Ink.Soft)
                 SettingRow("Balanced shuffle", "Spread artists apart when possible. Turn off for random shuffle.", s.balancedShuffle) {
                     prefs.update { it.copy(balancedShuffle = !it.balancedShuffle) }
                 }
@@ -347,6 +364,12 @@ fun SoundScreen(padding: PaddingValues) {
                 SettingRow("Look up lyrics", "Choose libraries in YouTube Music settings", s.lyrics) { prefs.update { it.copy(lyrics = !it.lyrics) } }
                 if (android.os.Build.VERSION.SDK_INT >= 29) SettingRow("Romanised lyrics", "Show Latin letters below supported scripts. Converted on this device.", s.latinLyrics) {
                     prefs.update { it.copy(latinLyrics = !it.latinLyrics) }
+                }
+                if(android.os.Build.VERSION.SDK_INT>=29 && s.latinLyrics) {
+                    Text("Reading for Han characters",Modifier.padding(Gutter),style=Type.Small)
+                    Tabs(listOf("Auto","Japanese","Chinese"),s.readingMode.coerceIn(0,2)) { selected ->
+                        prefs.update { it.copy(readingMode=selected) }
+                    }
                 }
                 SettingRow("Fetch song details", "Genres, release dates, credits and artwork, looked up as songs play", s.metadata) { prefs.update { it.copy(metadata = !it.metadata) } }
             }
@@ -421,6 +444,7 @@ fun StorageScreen(padding: PaddingValues) {
                         }
                     }
                 }
+                StorageReview()
                 Text("Download budget · Imported music is excluded",Modifier.padding(Gutter),style=Type.Small)
                 val limits=listOf(0,1,4,8,16,32)
                 Tabs(limits.map { if(it==0)"No limit" else "$it GiB" },limits.indexOf(s.downloadLimitGiB).coerceAtLeast(0)) { i ->
@@ -434,11 +458,11 @@ fun StorageScreen(padding: PaddingValues) {
             SettingRow("Detailed listening history", "Keep skips, seeks, pauses and playback patterns on this device for your annual recap.", s.detailedHistory) {
                 prefs.update { it.copy(detailedHistory = !it.detailedHistory) }
             }
-            SettingRow("Clear listening history", "It only exists on this phone") { ask = Ask.History } } }
+            SettingRow("Clear listening history", "Clear this phone’s history and stop sync. Account copies stay available.") { ask = Ask.History } } }
     }
     val close = { ask = Ask.None }
     when (ask) {
-        Ask.History -> Confirm("Clear listening history?", "This resets your listening time and podcast progress and turns off playback sync. Delete any account backup separately.", "Clear", close) { shell.act("History cleared") { shell.cloud.playbackBackup("Disable"); shell.library.clearHistory() } }
+        Ask.History -> Confirm("Clear listening history?", "This resets your listening time and podcast progress and turns off history and playback sync. Delete account copies separately.", "Clear", close) { shell.act("History cleared") { shell.cloud.playbackBackup("Disable"); shell.library.clearHistory(); prefs.update { it.copy(mixChoices=emptyMap()) } } }
         Ask.Pictures -> Confirm("Clear stored pictures?", "Covers will need a connection to show again, including for offline songs.", "Clear", close) { shell.act("Pictures cleared") { withContext(Dispatchers.IO) { SingletonImageLoader.get(context).diskCache?.clear() }; pictures = 0 } }
         else -> Unit
     }
@@ -466,6 +490,22 @@ fun AccountScreen(padding: PaddingValues) {
                     SettingRow("Sync now", if (syncing) "Syncing" else "Your library syncs by itself as you change it") { shell.act("Your library is up to date") { shell.cloud.sync() } }
                     var operation by remember { mutableStateOf<String?>(null) }
                     SettingRow("Your profile") { shell.go(ProfileRoute) }
+                    val history=shell.library.dao.historyCursor().watch(null)
+                    var historyTask by remember { mutableStateOf<String?>(null) }
+                    SettingRow("Sync listening history","Combine music plays across your devices. Imported files and detailed records stay local.",history!=null) {
+                        historyTask=if(history==null) "Enable" else "Disable"
+                    }
+                    SettingRow("Delete account listening history","Keep original plays on the phones that recorded them") { historyTask="Delete" }
+                    historyTask?.let { task ->
+                        val body=when(task) {
+                            "Enable" -> "Upload past and future YouTube Music plays from this phone, including song details, times, time zone offsets and listening duration. Combine them with account history. This can restore previously deleted account plays."
+                            "Disable" -> "Remove plays copied from other devices here. Your original plays and account history stay available."
+                            else -> "Delete the account copy and disable history sync. Other phones remove synced copies when they reconnect. Local originals stay on their own phones."
+                        }
+                        Confirm(if(task=="Delete") "Delete account history?" else "$task history sync?",body,task,{ historyTask=null }) {
+                            shell.act("History settings updated") { shell.cloud.changeHistory(task) }
+                        }
+                    }
                     val enabled=shell.graph.prefs.autoPlayback.watch(shell.graph.prefs.autoPlayback.value)
                     SettingRow("Sync playback","Merge linked songs, collection options and podcast progress with your account during library sync.",enabled) {
                         if(enabled) shell.act("Playback sync off"){shell.cloud.playbackBackup("Disable")}

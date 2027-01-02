@@ -94,3 +94,27 @@ create table if not exists playback_backups (
 );
 
 create index if not exists rooms_participants on listening_rooms using gin ((state->'members'));
+
+-- Only accounts which explicitly turn on history sync create a generation.
+create table if not exists history_generations (
+  user_id text primary key references "user"(id) on delete cascade,
+  generation uuid not null
+);
+create table if not exists music_plays (
+  user_id text not null references history_generations(user_id) on delete cascade,
+  event_id text not null,
+  revision bigserial not null,
+  data jsonb not null,
+  primary key(user_id,event_id)
+);
+create index if not exists plays_delta on music_plays(user_id,revision);
+
+create table if not exists queue_handoffs (
+  user_id text primary key references "user"(id) on delete cascade,
+  revision uuid not null,
+  data jsonb not null,
+  created_at timestamptz not null default now()
+);
+
+-- Private three-way merge baseline. Never included in the public playlist response.
+alter table playlists add column if not exists room_draft jsonb;

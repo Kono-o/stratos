@@ -52,6 +52,51 @@ test("private playback backups and playback advancing on a shared clock",async()
   await call("ada","POST",r,{revision:3,action:"close"});
 });
 
+test("history pages converge after retries, updates and account deletion barriers",async()=>{
+  const start=async(user:string)=>(await call(user,"POST","/history/start")).body.generation;
+  const generation=await start("ada");
+  assert.equal(await start("ada"),generation);
+  const send=(events:unknown[],cursor=0)=>call("ada","POST","/history",{events,cursor,generation});
+  const event=(i:number)=>({event:i.toString(16).padStart(32,"0"),trackId:"yt:abcdefghijk",at:1000+i,
+    title:"Example",artist:"Artist",listenedMs:12000,offsetMinutes:330});
+  assert.equal((await send([{...event(0),trackId:"local:file"}])).status,400);
+  assert.equal((await send([event(0),event(0)])).status,400);
+  const first=await send(Array.from({length:100},(_,i)=>event(i)));
+  assert.equal(first.body.events.length,100);
+  const next=await send([event(100),event(0)],first.body.cursor);
+  assert.deepEqual(next.body.events,[event(100)]);
+  assert.equal((await send([])).body.more,true);
+  const longer={...event(0),listenedMs:18000};
+  const update=await send([longer],next.body.cursor);
+  assert.deepEqual(update.body.events,[longer]);
+  assert.deepEqual((await send([event(0)],update.body.cursor)).body.events,[]);
+  assert.deepEqual((await call("ben","POST","/history",{generation:await start("ben"),cursor:0,events:[]})).body.events,[]);
+  await call("ada","DELETE","/history");
+  assert.equal((await send([event(1)])).status,409);
+  const renewed=await start("ada");
+  assert.notEqual(renewed,generation);
+  assert.equal((await send([event(2)])).status,409);
+  assert.deepEqual((await call("ada","POST","/history",{generation:renewed,cursor:0,events:[]})).body.events,[]);
+});
+
+test("queue handoff stays private, preserves duplicates and can only be claimed once",async()=>{
+  const track={id:"yt:abcdefghijk",title:"A",artist:"B",durationMs:10000};
+  const data={tracks:[track,track],index:1,pins:[1],playing:false,positionMs:800};
+  const put=(over={})=>call("ada","PUT","/handoff",{...data,...over});
+  assert.equal((await put({index:2})).status,400);
+  assert.equal((await put({ranks:[0,0]})).status,400);
+  assert.equal((await put({repeat:2,ranks:[1,0]})).status,200);
+  assert.equal((await put({tracks:[track,{...track,id:"local:secret"}]})).status,400);
+  const first=await put();
+  assert.equal((await call("ben","GET","/handoff")).status,404);
+  assert.deepEqual((await call("ada","GET","/handoff")).body.data,data);
+  const second=await put({positionMs:900});
+  const claim=(revision:string)=>call("ada","DELETE","/handoff/"+revision);
+  assert.equal((await claim(first.body.revision)).status,409);
+  assert.equal((await claim(second.body.revision)).status,200);
+  assert.equal((await claim(second.body.revision)).status,409);
+});
+
 test("device management revokes only another session for this account",async()=>{
   const login=await call(null,"POST","/auth/sign-in/username",{username:"ada",password:"correct horse"});
   tokens.second=login.body.token;
@@ -112,6 +157,74 @@ test("party host transfer needs consent and keeps queue, votes and permissions",
   await edit("ben",10,"close");
 });
 
+test("taste comparison needs two opt-ins and withdrawal hides both profiles",async()=>{
+  const path="/rooms/"+(await call("ada","POST","/rooms",{kind:"blend",name:"Taste",guest:"ben"})).body.id;
+  const share=(user:string,revision:number,label:string)=>call(user,"POST",path,{revision,action:"taste",profile:[{category:"Genre",label,percent:50}]});
+  assert.equal((await share("ada",1,"Quiet")).status,403);
+  await call("ben","POST",path,{revision:1,action:"accept"});
+  assert.equal((await share("ada",2,"Quiet")).body.yourTaste[0].label,"Quiet");
+  assert.deepEqual((await call("ben","GET",path)).body.peerTaste,[]);
+  assert.equal((await share("ben",3,"Fast")).body.peerTaste[0].label,"Quiet");
+  assert.equal((await call("ada","GET",path)).body.peerTaste[0].label,"Fast");
+  await call("ben","POST",path,{revision:4,action:"forgetTaste"});
+  assert.deepEqual((await call("ben","GET",path)).body.peerTaste,[]);
+  assert.deepEqual((await call("ada","GET",path)).body.peerTaste,[]);
+  await call("ada","POST",path,{revision:5,action:"close"});
+});
+
+test("shared rules are private until acceptance and require edit rights and a current revision",async()=>{
+  const path="/rooms/"+(await call("ada","POST","/rooms",{kind:"playlist",name:"Rules",guest:"ben",editor:false})).body.id;
+  const sections=[{name:"Quiet",maxBpm:80,groups:[{conditions:[{field:"GENRE",text:"ambient"}]}]}];
+  const post=(user:string,revision:number,action:string,more={})=>call(user,"POST",path,{revision,action,...more});
+  assert.equal((await post("ada",1,"rules",{sections:[{minBpm:200,maxBpm:100}]})).status,400);
+  assert.deepEqual((await post("ada",1,"rules",{sections})).body.sections,sections);
+  const watched=async()=> (await call("ben","POST","/sync",{supportsConditions:true,watchedRooms:[path.split("/").at(-1)]})).body.shared;
+  assert.deepEqual(await watched(),[]);
+  assert.equal((await call("ben","GET",path)).body.sections,undefined);
+  assert.deepEqual((await post("ben",2,"accept")).body.sections,sections);
+  assert.deepEqual((await watched())[0].sections,sections);
+  assert.equal((await post("ben",3,"rules",{sections:[]})).status,403);
+  await post("ada",3,"editor",{member:"ben"});
+  assert.equal((await post("ben",3,"rules",{sections:[]})).status,409);
+  assert.deepEqual((await post("ben",4,"rules",{sections:[]})).body.sections,[]);
+  await post("ada",5,"close");
+  assert.deepEqual(await watched(),[]);
+});
+
+test("room draft baselines follow private playlists only",async()=>{
+  const draft={room:randomUUID(),base:["yt:abcdefghijk"]};
+  const p=list({isPublic:false});
+  const post=(changes:object)=>call("ben","POST","/sync",{playlists:[{...p,...changes}]});
+  const find=(reply:any)=>reply.body.playlists.find((row:any)=>row.id===p.id);
+  assert.equal((await post({draft:{...draft,base:["local:private"]}})).status,400);
+  assert.deepEqual(find(await post({draft})).draft,draft);
+  assert.deepEqual(find(await post({updatedAt:1001})).draft,draft);
+  assert.equal(find(await call("ada","POST","/sync",{})),undefined);
+  assert.equal(find(await post({isPublic:true,updatedAt:1002})).draft,null);
+  assert.equal((await call(null,"GET","/playlists/"+p.id)).body.draft,undefined);
+});
+
+test("shared drafts respect revisions, roles and linked queue boundaries",async()=>{
+  const path="/rooms/"+(await call("ada","POST","/rooms",{kind:"playlist",name:"Draft",guest:"ben",editor:false})).body.id;
+  const post=(revision:number,action:string,more={},who="ada")=>call(who,"POST",path,{revision,action,...more});
+  const tracks=["a","b","c","d"].map(title=>({title,artist:"Test",id:"yt:"+title.repeat(11)}));
+  const id=tracks[2].id;
+  assert.equal((await post(1,"accept",{},"ben")).status,200);
+  assert.equal((await post(2,"replace",{tracks},"ben")).status,403);
+  assert.equal((await post(2,"replace",{tracks:[tracks[0],tracks[0]]})).status,400);
+  assert.equal((await post(2,"replace",{tracks})).status,200);
+  assert.equal((await post(2,"replace",{tracks})).status,409);
+  assert.deepEqual((await post(3,"link",{id})).body.links,[id]);
+  assert.equal((await post(4,"replace",{tracks:tracks.slice(0,3)})).status,409);
+  const moved=await post(4,"up",{id:tracks[3].id});
+  assert.deepEqual(moved.body.tracks.map((t:any)=>t.title),["a","c","d","b"]);
+  assert.match(moved.body.history[0],/moved up c/);
+  assert.deepEqual((await post(5,"remove",{id})).body.links,[]);
+  assert.deepEqual((await post(6,"undo")).body.links,[id]);
+  assert.deepEqual((await post(7,"unlink",{id})).body.links,[]);
+  await post(8,"close");
+});
+
 test("group playlists require individual consent and immediate revocation",async()=>{
   const made=await call("ada","POST","/rooms",{kind:"playlist",name:"Group",guest:"ben"});
   const path="/rooms/"+made.body.id;
@@ -165,7 +278,7 @@ test("private devices and mutual blend disclosure",async()=>{
   assert.ok(d);
   assert.equal((await call("ben","GET","/rooms/"+d)).status,404);
   const path="/rooms/"+await open("blend","ben");
-  const t={id:"yt:abcdefghijk",title:"A",artist:"B"};
+  const t={id:"yt:abcdefghijk",title:"A",artist:"B",genre:"Jazz",decade:1980};
   await call("ben","POST",path,{action:"accept",revision:1});
   const first=await call("ada","POST",path,{revision:2,action:"picks",tracks:[t]});
   assert.deepEqual(first.body.tracks,[]);
@@ -174,6 +287,9 @@ test("private devices and mutual blend disclosure",async()=>{
   assert.deepEqual(first.body.sharedArtists,[]);
   assert.deepEqual(mix.body.scores,[50]);
   assert.deepEqual(mix.body.sharedArtists,["b"]);
+  assert.deepEqual(mix.body.sharedGenres,["jazz"]);
+  assert.deepEqual(mix.body.sharedDecades,[1980]);
+  assert.deepEqual(first.body.sharedGenres,[]);
   assert.equal(mix.body.tracks.length,2);
   assert.equal((await call("ben","POST",path,{revision:4,action:"close"})).status,200);
   assert.equal((await call("ada","GET",path)).status,404);
@@ -205,7 +321,7 @@ test("sync keeps the newest edit and only touches your own playlists", async () 
   await call("ben", "POST", "/sync", { playlists: [{ ...mine, name: "Hijacked", updatedAt: 9000 }] });
   r = await call("ada", "POST", "/sync", {});
   assert.equal(r.body.playlists.find((p: any) => p.id === mine.id).name, "Night");
-  assert.equal((await call("ben", "POST", "/sync", {})).body.playlists.length, 0);
+  assert.equal((await call("ben", "POST", "/sync", {})).body.playlists.some((p:any)=>p.id===mine.id), false);
 });
 
 test("likes sync, and a removal beats an older like", async () => {
@@ -352,13 +468,14 @@ test("smart rules are private, validated and preserved across edits by older cli
 test("album references survive sync while malformed slots fall back to individual tracks", async () => {
   const albumSlot = { release: "yt:MPREb_test", position: 1, size: 2, edition: randomUUID() };
   const playlist = list({ isPublic: false, tracks: [
-    { ...track(1), id: "yt:first", albumSlot },
+    { ...track(1), id: "yt:first", albumSlot, otherAlbums:[{slot:{...albumSlot,release:"yt:MPREb_other"},title:"Alternate"}] },
     { ...track(2), id: "yt:second", albumSlot: { ...albumSlot, position: -1 } },
   ] });
   const response = await call("ben", "POST", "/sync", { playlists: [playlist] });
   assert.equal(response.status, 200);
   const songs = response.body.playlists.find((p: any) => p.id === playlist.id).tracks;
   assert.deepEqual(songs[0].albumSlot, albumSlot);
+  assert.equal(songs[0].otherAlbums[0].slot.release,"yt:MPREb_other");
   assert.equal(songs[1].albumSlot, null);
 });
 
@@ -381,6 +498,19 @@ test("hidden tracks stay private across legacy edits and clear explicitly", asyn
   const restored = await read({ updatedAt: 1200, excluded: [] });
   assert.deepEqual(restored.excluded, []);
   assert.equal(restored.isPublic, true);
+});
+
+test("legacy playlist edits preserve nested conditions",async()=>{
+  const p=list({tracks:[]});
+  const groups=[{any:true,conditions:[{field:"GENRE",text:"Jazz"},{text:"Test",exclude:true}]}];
+  const send=(sections:unknown[],supportsConditions=true)=>call("ben","POST","/sync",{supportsConditions,playlists:[{...p,sections}]});
+  const find=(result:any)=>result.body.playlists.find((row:any)=>row.id===p.id);
+  assert.equal((await send([{groups:[{conditions:[]}]}])).status,400);
+  assert.equal((await send([{groups:Array(7).fill(groups[0])}])).status,400);
+  assert.equal(find(await send([{groups}])).isPublic,false);
+  assert.deepEqual(find(await send([],false)).sections,[]);
+  assert.deepEqual(find(await call("ben","POST","/sync",{supportsConditions:true})).sections,[{groups}]);
+  assert.deepEqual(find(await send([])).sections,[]);
 });
 
 test("ordered smart sections survive edits from legacy clients and remain private", async () => {

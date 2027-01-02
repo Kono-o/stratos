@@ -15,13 +15,19 @@ import kotlinx.serialization.Serializable
     val collection: String? = null,
 )
 
+@Serializable data class RuleFollow(val playlist:String,val baseline:String)
+
 @Serializable
 data class Settings(
+    val followedRules:Map<String,RuleFollow> = emptyMap(),
     val shows:Map<String,String> = emptyMap(),
-    val cleanShows:Set<String> = emptySet(),
     val autoShows:Set<String> = emptySet(),
     val releasePlaylist:String? = null,
     val releaseAlerts:Boolean = false,
+    val mutedReleases:Set<String> = emptySet(),
+    val excludedReleases:Set<String> = emptySet(),
+    val savedFallback:Boolean = false,
+    val frozenAlbums:Set<String> = emptySet(),
     val pinnedAlbums: Set<String> = emptySet(),
     val pinnedLists: Set<String> = emptySet(),
     val downloadLimitGiB: Int = 0,
@@ -45,6 +51,10 @@ data class Settings(
     val prefetchUpdates: Boolean = false,
     /** Genres picked when setting up. */
     val tastes: List<String> = emptyList(),
+    val autoQueue:Boolean=false,
+    val shufflePriority:Int=0,
+    val hiddenArtists:Set<String> = emptySet(),
+    val sessionBreak:Int=30,
     val hiddenPicks: List<String> = emptyList(),
     val linkedPlayback: Boolean = true,
     val songGroups: List<List<String>> = emptyList(),
@@ -55,11 +65,16 @@ data class Settings(
     val skipSilence: Boolean = false,
     /** Which visual the player's screen shows. */
     val visual: Int = 0,
+    val replayGain:Int=0,
     val levelAudio:Boolean=false,
     val preampDb: Int = 0,
     val balance: Int = 0,
     val mono: Boolean = false,
     val crossfeed: Int = 0,
+    val readingMode:Int = 0,
+    val learnMixes:Boolean = false,
+    val mixChoices:Map<String,List<Int>> = emptyMap(),
+    val favoriteArtists:Set<String> = emptySet(),
     val latinLyrics: Boolean = false,
     val artistSpacing: Int = 1,
     val soundProfiles: Map<String, SoundProfile> = emptyMap(),
@@ -92,10 +107,32 @@ class Prefs(context: Context) {
             autoState.value=value!=null
         }
 
+    internal var interruptedRoom:String?
+        get()=store.getString("interruptedRoom",null)
+        set(value) { store.edit { putString("interruptedRoom",value) } }
+
+    internal fun draft(id:String):app.stratos.cloud.RoomDraft?=read("draft.$id")
+
+    @Synchronized internal fun saveDraft(id:String,room:String,songs:List<String>,token:String) {
+        if(session.value?.token!=token) return
+        val key="draft.$id"
+        val order=store.getString("draftOrder","").orEmpty().split(',').filter { it.isNotBlank() && it!=key } + key
+        store.edit {
+            order.dropLast(40).forEach { remove(it) }
+            putString("draftOrder",order.takeLast(40).joinToString(","))
+            putString(key,AppJson.encodeToString(app.stratos.cloud.RoomDraft(room,songs)))
+        }
+    }
+
     private val sessionState = MutableStateFlow(read<Session>("session"))
     val session: StateFlow<Session?> = sessionState
-    fun setSession(value: Session?) {
-        if(value==null) { playbackBase=null; update { it.copy(releasePlaylist=null) } }
+    @Synchronized fun setSession(value: Session?) {
+        if(value==null) store.edit {
+            remove("interruptedRoom")
+            store.getString("draftOrder",null)?.split(',')?.forEach { remove(it) }
+            remove("draftOrder")
+        }
+        if(value==null) { playbackBase=null; update { it.copy(releasePlaylist=null,followedRules=emptyMap(),mutedReleases=emptySet(),excludedReleases=emptySet()) } }
         sessionState.value = value
         store.edit { if (value == null) remove("session") else putString("session", AppJson.encodeToString(value)) }
     }
@@ -123,9 +160,9 @@ class Prefs(context: Context) {
 data class BandTuning(val hz: Int, val q: Float)
 
 @Serializable
-data class SoundProfile(val eq:List<Float>,val enabled:Boolean,val gain:Int,val balance:Int,val mono:Boolean,val crossfeed:Int,val tuning:Map<Int,BandTuning> = emptyMap(), val levelAudio:Boolean=false) {
-    fun applyTo(s:Settings)=s.copy(levelAudio=levelAudio,tuning=tuning,eq=eq,eqOn=enabled,preampDb=gain,balance=balance,mono=mono,crossfeed=crossfeed)
+data class SoundProfile(val eq:List<Float>,val enabled:Boolean,val gain:Int,val balance:Int,val mono:Boolean,val crossfeed:Int,val tuning:Map<Int,BandTuning> = emptyMap(), val levelAudio:Boolean=false,val replayGain:Int=0) {
+    fun applyTo(s:Settings)=s.copy(replayGain=replayGain,levelAudio=levelAudio,tuning=tuning,eq=eq,eqOn=enabled,preampDb=gain,balance=balance,mono=mono,crossfeed=crossfeed)
     companion object {
-        fun capture(s:Settings)=SoundProfile(s.eq,s.eqOn,s.preampDb,s.balance,s.mono,s.crossfeed,s.tuning,s.levelAudio)
+        fun capture(s:Settings)=SoundProfile(s.eq,s.eqOn,s.preampDb,s.balance,s.mono,s.crossfeed,s.tuning,s.levelAudio,s.replayGain)
     }
 }

@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import app.stratos.BuildConfig
 import app.stratos.data.AppJson
 import app.stratos.data.Library
+import app.stratos.data.HistoryCursor
 import app.stratos.data.PlaylistRow
 import app.stratos.data.playlistIds
 import app.stratos.data.SmartRule
@@ -27,6 +28,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -67,9 +69,11 @@ data class Person(
     val rules: List<SmartRule>? = null,
     val excluded: List<String>? = null,
     val sections: List<SmartRule>? = null,
+    val draft:RoomDraft?=null,
 )
 @Serializable private data class SyncSaved(val kind: String, val itemId: String, val data: JsonElement, val at: Long, val removed: Boolean = false)
-@Serializable private data class SyncReply(val playlists: List<SyncList>, val saved: List<SyncSaved>)
+@Serializable private data class SharedSections(val id:String,val sections:List<SmartRule>)
+@Serializable private data class SyncReply(val playlists: List<SyncList>, val saved: List<SyncSaved>,val shared:List<SharedSections>?=null)
 
 class Cloud(private val prefs: Prefs, private val library: () -> Library, private val db: StratosDb, private val scope: CoroutineScope) {
     val available = BuildConfig.SITE_URL.isNotEmpty()
@@ -157,6 +161,78 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
     suspend fun blocked(): List<Person> = call("GET", "/blocks").read()
     suspend fun feed(): List<SharedList> = call("GET", "/feed").read()
     suspend fun sharedList(id: String): SharedList = call("GET", "/playlists/$id").read()
+
+    suspend fun changeHistory(action:String)=syncLock.withLock {
+        val dao=db.dao()
+        val user=session.value ?: error("Sign in first")
+        val generation=prefs.privacy.session.value.generation
+        fun valid()=check(session.value?.token==user.token && prefs.privacy.canRecord(generation)) { "Session changed" }
+        if(action=="Enable") {
+            valid()
+            val id=call("POST","/history/start")["generation"].text ?: error("Account history unavailable")
+            db.withTransaction {
+                valid()
+                dao.resendHistory()
+                dao.moveHistory(HistoryCursor(owner=user.handle,generation=id))
+            }
+            requestSync(0)
+        } else {
+            require(action=="Disable" || action=="Delete")
+            if(action=="Delete") {
+                valid()
+                call("DELETE","/history")
+            }
+            db.withTransaction {
+                check(session.value?.token==user.token)
+                dao.stopHistory()
+                dao.dropRemotePlays()
+            }
+        }
+    }
+
+    private suspend fun syncHistory(token:String) {
+        val dao=db.dao()
+        val generation=prefs.privacy.session.value.generation
+        fun valid()=session.value?.token==token && prefs.privacy.canRecord(generation) && !prefs.settings.value.offlineMode
+        repeat(5) {
+            val state=dao.historyPosition() ?: return
+            if(!valid() || state.owner!=session.value?.handle) return
+            val pending=dao.pendingPlays()
+            val tracks=dao.trackRows(pending.map { it.trackId }.distinct()).associate { it.id to app.stratos.data.decodeTrack(it.json) }
+            val body=buildJsonObject {
+                put("generation",state.generation)
+                put("cursor",state.revision)
+                put("events",AppJson.encodeToJsonElement(pending.mapNotNull { it.upload(tracks[it.trackId]) }))
+            }
+            if(!valid()) return
+            val page=try { call("POST","/history",body).read<HistoryPage>() }
+            catch(e:HttpError) {
+                if(e.code!=409) throw e
+                db.withTransaction {
+                    if(valid() && dao.historyPosition()==state) {
+                        dao.stopHistory()
+                        dao.dropRemotePlays()
+                    }
+                }
+                return
+            }
+            db.withTransaction {
+                check(valid() && dao.historyPosition()==state)
+                val known=dao.playsByEvent(page.events.map { it.event }).associateBy { it.eventId }
+                val new=page.events.filter { it.event !in known }
+                val existing=dao.trackRows(new.map { it.trackId }.distinct()).mapTo(hashSetOf()){ it.id }
+                library().remember(new.distinctBy { it.trackId }.filterNot { it.trackId in existing }.map { it.track() })
+                new.forEach { dao.addPlay(it.row()) }
+                for(event in page.events) if(known[event.event]?.remote==true)
+                    dao.updateRemotePlay(event.event,event.listenedMs)
+                for(row in pending) dao.acknowledgePlay(row.key,row.listenedMs)
+                check(valid())
+                dao.moveHistory(state.copy(revision=page.cursor))
+            }
+            if(!page.more && pending.size<100) return
+        }
+        if(valid()) requestSync(5000)
+    }
 
     suspend fun playbackBackup(action:String) = syncLock.withLock { playbackLocked(action) }
 
@@ -256,6 +332,19 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
         }
     }
 
+    suspend fun sendQueue(queue:TransferQueue) {
+        check(prefs.privacy.canSaveQueue() && !prefs.settings.value.offlineMode)
+        call("PUT","/handoff",AppJson.encodeToJsonElement(queue))
+    }
+    suspend fun waitingQueue():Handoff {
+        check(!prefs.privacy.active && !prefs.settings.value.offlineMode)
+        return call("GET","/handoff").read()
+    }
+    suspend fun claimQueue(transfer:Handoff) {
+        check(!prefs.privacy.active && !prefs.settings.value.offlineMode)
+        call("DELETE","/handoff/${java.util.UUID.fromString(transfer.revision)}")
+    }
+
     suspend fun devices():List<DeviceSession> = call("GET","/devices").read()
     suspend fun revokeDevice(device:DeviceSession) {
         require(!device.current && device.id.matches(Regex("[A-Za-z0-9_-]+")))
@@ -267,11 +356,13 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
     suspend fun openRoom(name:String, kind:String, guest:String): Room = call("POST","/rooms",buildJsonObject {
         put("name",name); put("kind",kind); put("guest",guest)
     }).read()
-    suspend fun editRoom(room:Room, action:String, id:String?=null, songs:List<SharedSong>?=null, position:Long=0, member:String?=null):Room? {
+    suspend fun editRoom(room:Room, action:String, id:String?=null, songs:List<SharedSong>?=null, position:Long=0, member:String?=null,sections:List<SmartRule>?=null,profile:List<ProfileShare>?=null):Room? {
         val result = call("POST","/rooms/${room.id}",buildJsonObject {
             put("revision",room.revision); put("action",action)
             if (id != null) put("id",id)
             if (member != null) put("member",member)
+            if (profile!=null) put("profile",AppJson.encodeToJsonElement(profile))
+            if (sections!=null) put("sections",AppJson.encodeToJsonElement(sections))
             if (songs != null) put("tracks", AppJson.encodeToJsonElement(songs))
             put("position",position.coerceIn(0,604800000))
         })
@@ -297,6 +388,31 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
     }
 
     private val syncLock = Mutex()
+    private var podcastJob:Job?=null
+
+    @Synchronized internal fun requestPodcastSync() {
+        val token=session.value?.token ?: return
+        val generation=prefs.privacy.session.value.generation
+        fun active()=prefs.autoPlayback.value && session.value?.token==token &&
+            prefs.privacy.canRecord(generation) && !prefs.settings.value.offlineMode
+        if(!active()) return
+        podcastJob?.cancel()
+        podcastJob=scope.launch(start=kotlinx.coroutines.CoroutineStart.LAZY) {
+            delay(2000)
+            synchronized(this@Cloud) {
+                if(podcastJob!==coroutineContext[Job]) return@launch
+                podcastJob=null
+            }
+            try {
+                syncLock.withLock {
+                    if(active()) try { playbackLocked("Auto") }
+                    catch(e:HttpError) { if(e.code==409 && active()) playbackLocked("Auto") }
+                }
+            } catch(e:kotlinx.coroutines.CancellationException) { throw e }
+            catch(_:Exception) { /* The next checkpoint or regular sync retries the local progress. */ }
+        }
+        podcastJob?.start()
+    }
     private var pending: Job? = null
     private val syncingState = MutableStateFlow(false)
     val syncing: StateFlow<Boolean> = syncingState
@@ -323,20 +439,27 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
         syncingState.value = true
         try {
             val dao = db.dao()
+            val follows=prefs.settings.value.followedRules
+            val generation=prefs.privacy.session.value.generation
             val lists = dao.allPlaylists().filter { it.dirty }
             val saved = dao.dirtySaved().filterNot { it.itemId.startsWith("local:") }
             val body = buildJsonObject {
+                put("supportsConditions",true)
+                if(follows.isNotEmpty() && prefs.privacy.canRecord(generation))
+                    put("watchedRooms",AppJson.encodeToJsonElement(follows.keys.take(20)))
                 put("playlists", AppJson.encodeToJsonElement(lists.map { p ->
                     // Artwork saved on this phone means nothing on another one.
                     val tracks = library().playlistTracksNow(p.id).filterNot { it.isLocal }.map { if (it.art?.startsWith("file:") == true) it.copy(art = null) else it }
                     val sections = p.rule.smartSections()
                     SyncList(p.id, p.name, p.description, p.isPublic, p.updatedAt, p.deleted, tracks, p.children.playlistIds(), sections.takeIf { it.legacyCompatible() },
-                        p.excluded.playlistIds().filterNot { it.startsWith("local:") }, sections)
+                        p.excluded.playlistIds().filterNot { it.startsWith("local:") }, sections,
+                        if(p.isPublic || p.deleted) null else prefs.draft(p.id))
                 }))
                 put("saved", AppJson.encodeToJsonElement(saved.map {
                     SyncSaved(it.kind, it.itemId, AppJson.parseToJsonElement(it.json), it.at, it.removed)
                 }))
             }
+            val receivedDrafts=mutableMapOf<String,RoomDraft>()
             val reply: SyncReply = call("POST", "/sync", body).read()
             if (session.value?.token != token) return@withLock
             db.withTransaction {
@@ -348,6 +471,7 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
                     // Edited while the request was in flight: keep it and send it next time.
                     if (local != null && local.dirty && local.updatedAt != sentLists[p.id]) return@forEach
                     if (p.deleted) { dao.dropPlaylist(p.id); dao.clearItems(p.id); return@forEach }
+                    if(!p.isPublic && p.draft!=null && prefs.draft(p.id)!=p.draft) receivedDrafts[p.id]=p.draft
                     library().remember(p.tracks.filterNot { it.isLocal })
                     val children = if (p.isPublic) emptyList() else p.children ?: local?.children?.playlistIds().orEmpty()
                     val previous = local?.excluded?.playlistIds().orEmpty()
@@ -386,6 +510,33 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
                 dao.putSaved(keep.filter { !it.removed }.map { SavedRow(it.kind, it.itemId, it.data.toString(), it.at, dirty = false) })
                 library().remember(keep.filter { it.kind == "track" && !it.removed }.mapNotNull { runCatching { it.data.read<Track>() }.getOrNull() }.filter { !it.isLocal })
             }
+            for((id,draft) in receivedDrafts) prefs.saveDraft(id,draft.room,draft.base,token)
+            if(reply.shared!=null) for((room,watch) in follows) {
+                fun current()=session.value?.token==token && prefs.privacy.canRecord(generation) &&
+                    prefs.settings.value.followedRules[room]==watch
+                if(!current()) continue
+                val next=reply.shared.find { it.id==room }?.sections?.encodeSections()
+                // Only update an unchanged private copy. Direct edits take it out of follow mode.
+                var attached=false
+                var changed=false
+                db.withTransaction {
+                    val row=dao.playlist(watch.playlist).first() ?: return@withTransaction
+                    if(!current() || next==null || row.isPublic || row.deleted) return@withTransaction
+                    if(row.rule!=watch.baseline && row.rule!=next) return@withTransaction
+                    if(row.rule!=next) {
+                        dao.putPlaylist(row.copy(rule=next,updatedAt=maxOf(System.currentTimeMillis(),row.updatedAt+1),dirty=true))
+                        changed=true
+                    }
+                    attached=true
+                }
+                if(current() && (!attached || watch.baseline!=next)) prefs.update { settings ->
+                    if(settings.followedRules[room]!=watch) settings else settings.copy(followedRules=
+                        if(attached && next!=null) settings.followedRules+(room to watch.copy(baseline=next))
+                        else settings.followedRules-room)
+                }
+                if(changed) requestSync()
+            }
+            if(session.value?.token==token && !prefs.privacy.active) syncHistory(token)
             if(session.value?.token==token && prefs.autoPlayback.value && !prefs.privacy.active) {
                 try { playbackLocked("Auto") }
                 catch(e:HttpError) {

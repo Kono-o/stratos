@@ -84,6 +84,7 @@ class PlaybackService : MediaLibraryService() {
         var detailed = graph.prefs.settings.value.detailedHistory
         var row: Long? = null
         var checkpoint = 0L
+        var lastPodcastSync = 0L
         var pauses = 0
         var interruptions = 0
         var peak = position
@@ -133,6 +134,7 @@ class PlaybackService : MediaLibraryService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        player.attachGain(rack)
         fun speed() {
             val podcast = player.currentMediaItem?.mediaMetadata?.mediaType == MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE
             val rate = if (podcast) graph.prefs.settings.value.podcastSpeed.coerceIn(.75f, 2f) else 1f
@@ -144,7 +146,7 @@ class PlaybackService : MediaLibraryService() {
         transitions = Transitions(player,graph,scope) {
             val second=Rack(false).apply { set(graph.prefs.settings.value) }
             ExoPlayer.Builder(this,renderers(second)).setMediaSourceFactory(DefaultMediaSourceFactory(source))
-                .setAudioAttributes(player.audioAttributes,false).build()
+                .setAudioAttributes(player.audioAttributes,false).build().apply { attachGain(second) }
         }
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
@@ -189,7 +191,7 @@ class PlaybackService : MediaLibraryService() {
             override fun onIsPlayingChanged(playing: Boolean) {
                 Scope.running(playing)
                 sample(player)
-                if (!playing) { persist(player); record() }
+                if (!playing) { persist(player); record(paused=true) }
             }
         })
         scope.launch {
@@ -269,7 +271,7 @@ class PlaybackService : MediaLibraryService() {
         graph.prefs.queue = SavedQueue(tracks, player.currentMediaItemIndex, player.currentPosition.coerceAtLeast(0), graph.player.originalPositions, graph.player.pins.value, graph.player.offlineOnly, graph.player.collection)
     }
 
-    private fun record(end: String? = null, error: Int? = null) {
+    private fun record(end: String? = null, error: Int? = null, paused:Boolean=false) {
         val l = listening ?: return
         if (!graph.prefs.privacy.canRecord(l.generation)) {
             listening = null
@@ -284,12 +286,17 @@ class PlaybackService : MediaLibraryService() {
         if (ms <= 0) return
         l.checkpoint = ms
         if (l.episode) {
+            val account=graph.prefs.session.value?.token
+            val publish=account!=null && graph.prefs.autoPlayback.value &&
+                podcastSyncDue(ms,l.lastPodcastSync,paused,end!=null)
+            if(publish) l.lastPodcastSync=ms
             val progress = app.stratos.data.EpisodeProgress.capture(l.trackId, l.last, l.duration, end, System.currentTimeMillis())
             graph.scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                 l.lock.withLock {
                     try {
                         graph.library.saveEpisode(l.epoch, progress)
-                        if(end!=null && graph.prefs.autoPlayback.value) graph.cloud.requestSync()
+                        if(publish && graph.library.historyEpoch==l.epoch && graph.prefs.privacy.canRecord(l.generation) &&
+                            graph.prefs.session.value?.token==account) graph.cloud.requestPodcastSync()
                     }
                     catch (e: android.database.sqlite.SQLiteException) { android.util.Log.w("Stratos", "Episode progress write failed", e) }
                 }
@@ -324,12 +331,16 @@ class PlaybackService : MediaLibraryService() {
                 put("skipSilence", prefs.skipSilence)
                 putJsonArray("positionMsByTwelfth") { c.buckets.forEach { add(it) } }
             }.toString(), skipped = end == "skip") else null
-        val play = if (ms >= 10000) PlayRow(trackId = l.trackId, at = l.started, listenedMs = ms) else null
+        val play = if (ms >= 10000) PlayRow(trackId = l.trackId, at = l.started, listenedMs = ms, eventId=l.id.replace("-",""),offsetMinutes=l.zone) else null
         if (play == null && detail == null) return
         // Enter the mutex in callback order, even when several transitions happen in one frame.
         graph.scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             l.lock.withLock {
-                try { l.row = graph.library.checkpoint(l.epoch, l.row, play, detail) }
+                try {
+                    l.row = graph.library.checkpoint(l.epoch, l.row, play, detail)
+                    if(end!=null && play!=null && play.trackId.startsWith("yt:") && graph.library.dao.historyPosition()!=null)
+                        graph.cloud.requestSync()
+                }
                 catch (e: android.database.sqlite.SQLiteException) { android.util.Log.w("Stratos", "History write failed", e) }
             }
         }
@@ -353,3 +364,7 @@ class PlaybackService : MediaLibraryService() {
         super.onDestroy()
     }
 }
+
+
+internal fun podcastSyncDue(played:Long,previous:Long,paused:Boolean,finished:Boolean)=
+    finished || played-previous>=120000L || (paused && played-previous>=10000L)

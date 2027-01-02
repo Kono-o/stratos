@@ -43,13 +43,14 @@ fun String.playlistIds(): List<String> = AppJson.decodeFromString(this)
 fun decodeTrack(json: String): Track? = runCatching { AppJson.decodeFromString<Track>(json) }.getOrNull()
 private fun List<String>.tracks() = mapNotNull(::decodeTrack)
 
-class Library(private val context: Context, private val db: StratosDb, private val scope: CoroutineScope, private val onChange: () -> Unit) {
+class Library(private val context: Context, private val db: StratosDb, private val scope: CoroutineScope, private val followRelease:(String)->Boolean={ true }, private val onChange: () -> Unit) {
     val dao = db.dao()
     @Volatile var historyEpoch = 0L
         private set
 
     suspend fun clearHistory() = db.withTransaction {
         historyEpoch++
+        dao.stopHistory()
         dao.clearEpisodes()
         dao.clearPlays()
         dao.clearDetails()
@@ -202,11 +203,11 @@ class Library(private val context: Context, private val db: StratosDb, private v
             // One shared member is enough to find every playlist containing the old edition.
             val old = tracks.map { it.id }.chunked(400).firstNotNullOfOrNull { ids ->
                 dao.trackRows(ids).firstOrNull { row ->
-                    val previous = decodeTrack(row.json)?.albumSlot
+                    val previous = decodeTrack(row.json)?.inAlbum(slot.release)?.albumSlot
                     previous != null && previous.release == slot.release && previous.size < slot.size
                 }
             }
-            if (old != null) for (list in dao.privateListsContaining(old.id)) {
+            if (old != null && followRelease(slot.release)) for (list in dao.privateListsContaining(old.id)) {
                 val before = playlistTracksNow(list.id)
                 val link = albumLinks(before).find { it.release == slot.release } ?: continue
                 val after = link.follow(before, tracks)
@@ -239,7 +240,7 @@ class Library(private val context: Context, private val db: StratosDb, private v
             val slot = if (refreshAlbum) fresh.albumSlot else old?.albumSlot ?: fresh.albumSlot
             if (slot == null) best else {
                 val album = if (slot == old?.albumSlot) old else fresh
-                best.copy(albumSlot = slot, album = album.album, albumId = slot.release,
+                best.copy(albumSlot = slot, otherAlbums=memberships(slot.release,old,fresh), album = album.album, albumId = slot.release,
                     albumArtist = album.albumArtist ?: best.albumArtist, trackNumber = slot.position, trackCount = slot.size)
             }
         }
@@ -451,11 +452,13 @@ class Library(private val context: Context, private val db: StratosDb, private v
                 val date = tag(MediaMetadataRetriever.METADATA_KEY_DATE)?.takeIf { it.take(4).all(Char::isDigit) }
                 val year = tag(MediaMetadataRetriever.METADATA_KEY_YEAR)?.takeIf { it.take(4).all(Char::isDigit) }
                 val number = tag(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
+                val disc = tag(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)
                 Track(
                     trackNumber = number?.substringBefore('/')?.toIntOrNull(),
                     trackCount = number?.substringAfter('/', "")?.toIntOrNull()
                         ?: tag(MediaMetadataRetriever.METADATA_KEY_NUM_TRACKS)?.toIntOrNull()?.takeIf { it > 1 },
-                    discNumber = tag(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)?.substringBefore('/')?.toIntOrNull(),
+                    discNumber = disc?.substringBefore('/')?.toIntOrNull(),
+                    discCount = disc?.substringAfter('/', "")?.toIntOrNull(),
                     id = id,
                     title = tag(MediaMetadataRetriever.METADATA_KEY_TITLE) ?: name.substringBeforeLast('.'),
                     artist = tag(MediaMetadataRetriever.METADATA_KEY_ARTIST) ?: "Unknown artist",
@@ -486,6 +489,8 @@ class Library(private val context: Context, private val db: StratosDb, private v
 
     /** Signing out of a shared phone clears the account's library. Downloads stay unless removed. */
     suspend fun clearAccountData() = db.withTransaction {
+        dao.stopHistory()
+        dao.dropRemotePlays()
         dao.clearSaved(); dao.clearPlaylists(); dao.clearAllItems()
     }
 
