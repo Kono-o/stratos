@@ -56,7 +56,7 @@ class Graph(app: Application) {
     val catalog = Catalog(library, prefs.privacy)
     val lyrics = LyricsSource(library.dao, prefs.privacy) { prefs.betterLyricsKey }
     val metadata = MetadataSource()
-    val films = MovingCovers(java.io.File(app.cacheDir, "films-found"))
+    val films = MovingCovers(java.io.File(app.cacheDir, "films-known"))
     internal val filmCache by lazy { openFilms(app) }
     val downloads = Downloads(app, library, prefs)
     internal val castQueue by lazy { CastQueue(this) }

@@ -604,14 +604,19 @@ private fun Screen() {
     val now = shell.player.now.watch(shell.player.now.value)
     val track = now.track ?: return
     val prefs = shell.graph.prefs
-    val chosen = visuals[visualIndex(prefs.settings.watch(prefs.settings.value).visual)]
+    val settings = prefs.settings.watch(prefs.settings.value)
+    // A film takes over the glass when the album has one. A tap puts the visual you chose back, until the next album.
+    val film = rememberFilm(null, null, track)
+    var aside by remember { mutableStateOf<String?>(null) }
+    val picked = visuals[visualIndex(settings.visual)]
+    val filling = film != null && settings.filmsFill && aside != film && picked != Visual.Cover
+    val chosen = if (filling) Visual.Cover else picked
     val meter = rememberMeter(now.playing)
     val tape = shell.player.tape.watch(shell.player.tape.value)
     val position = shell.player.position.watch(0L)
     val at = if (now.durationMs > 0) (position / now.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-    val film = if (chosen == Visual.Cover || chosen == Visual.Bloom) rememberFilm(null, null, track) else null
     val view = LocalView.current
-    fun change(by: Int) = prefs.update { it.copy(visual = visualIndex(it.visual + by)) }
+    fun change(by: Int) { if (film != null) aside = film; if (!filling) prefs.update { it.copy(visual = visualIndex(it.visual + by)) } }
     // Says what it's called when it changes, then gets out of the way.
     var named by remember { mutableStateOf(false) }
     val last = remember { mutableStateOf(chosen) }
@@ -679,7 +684,7 @@ private fun Screen() {
                                     Offset(center.x, center.y - r), Offset(center.x, center.y - r - h), 1.5.dp.toPx())
                             }
                         }
-                        Disc(track.art, Modifier.size(minOf(maxWidth, maxHeight) * .81f)) { meter.frame; meter.time * 26f }
+                        Disc(track.art, Modifier.size(minOf(maxWidth, maxHeight) * .81f), film, now.playing) { meter.frame; meter.time * 26f }
                     }
                     Visual.Dots -> {
                         val dots = rememberDots(track.art, cols, rows)
@@ -690,7 +695,8 @@ private fun Screen() {
                         // Arrives as dots, then comes into focus.
                         val dots = rememberDots(track.art, cols, rows)
                         val focus = remember(track.id) { Animatable(0f) }
-                        LaunchedEffect(track.id, dots != null) { if (dots != null) focus.animateTo(1f, tween(1100, 350)) }
+                        // A cover that's slow or missing mustn't leave the glass dark, least of all with a film behind it.
+                        LaunchedEffect(track.id, dots != null) { if (dots == null) delay(700); focus.animateTo(1f, tween(1100, 350)) }
                         MovingArt(track.art, film, Modifier.fillMaxSize().graphicsLayer {
                             meter.frame
                             // A cover without a film of its own drifts slowly instead.

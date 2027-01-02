@@ -52,7 +52,9 @@ data class Settings(
     val tilt: Boolean = true,
     val haptics: Boolean = true,
     /** Covers that move, where an album has one: "wifi", "always" or "off". */
-    val movingCovers: String = "wifi",
+    val movingCovers: String = "always",
+    /** They fill the player, whichever visual is chosen. */
+    val filmsFill: Boolean = true,
     /** Smaller covers on mobile data. */
     val smallCovers: Boolean = false,
     /** How the last shared link looked, so the next one starts there. */

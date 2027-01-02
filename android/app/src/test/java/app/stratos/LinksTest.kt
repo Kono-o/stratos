@@ -70,6 +70,9 @@ class LinksTest {
 
     @Test fun `a moving cover only goes on its own album`() {
         assertTrue(MovingCovers.matches("Discovery", "Daft Punk", "Discovery", "Daft Punk"))
+        assertTrue(MovingCovers.related("Lateralus", "Lateralus (Remastered Edition)"))
+        assertTrue(MovingCovers.related("Aashiqui 2", "Aashiqui 2 (Original Motion Picture Soundtrack)"))
+        assertFalse(MovingCovers.related("Blue", "Bluebird")); assertFalse(MovingCovers.related("Lateralus", "Undertow"))
         assertTrue(MovingCovers.matches("Blue (Deluxe Edition)", "Ada, Bo", "Blue - Single", "Ada & Bo"))
         assertFalse(MovingCovers.matches("Discovery", "Daft Punk", "Discovery", "Mr Nobody"))
         assertFalse(MovingCovers.matches("Discovery", "Daft Punk", "Discovery Live", "Daft Punk"))

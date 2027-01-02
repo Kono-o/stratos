@@ -107,7 +107,7 @@ private val pearl = listOf(0x00FFFFFF, 0x38FFFFFF, 0x2468E0FF, 0x2AFF8AD8, 0x0AF
 
 /** A picture disc. The label turns; the colours on it follow the light in the room. */
 @Composable
-fun Disc(art: String?, modifier: Modifier = Modifier, angle: () -> Float = { 0f }) = Box(
+fun Disc(art: String?, modifier: Modifier = Modifier, film: String? = null, playing: Boolean = true, angle: () -> Float = { 0f }) = Box(
     modifier.aspectRatio(1f).clip(CircleShape).background(Color(0xFF1B1C21)).drawWithContent {
         drawContent()
         val r = size.width / 2
@@ -123,7 +123,7 @@ fun Disc(art: String?, modifier: Modifier = Modifier, angle: () -> Float = { 0f 
         drawCircle(Ink.Body, r * .108f, center + Offset(0f, hair))
     },
 ) {
-    if (art != null) Art(art, Modifier.fillMaxSize().graphicsLayer { rotationZ = angle() })
+    if (art != null) MovingArt(art, film, Modifier.fillMaxSize(), playing, angle)
     else Canvas(Modifier.fillMaxSize().graphicsLayer { rotationZ = angle() }) {
         drawCircle(Brush.sweepGradient(Ink.skin.spectrum + Ink.skin.spectrum.first()))
         for (i in 1..40) rotate(i * 9f) {
@@ -249,6 +249,7 @@ fun Spindle(recent: List<Track>, playing: String?, running: Boolean, onPlay: (In
         shell.playSelection = { play(pager.currentPage.coerceIn(tracks.indices)) }
         onDispose { shell.playSelection = null }
     }
+    val film = rememberFilm(null, null, front)
     val wash by animateColorAsState(rememberTint(front.art)?.let { Color(it) } ?: Ink.Needle, label = "sleeve")
     LaunchedEffect(pager) { var first = true; snapshotFlow { pager.currentPage }.collect { if (!first) view.tick(); first = false } }
     // A song that starts elsewhere joins the front, and the spindle turns to it.
@@ -282,7 +283,7 @@ fun Spindle(recent: List<Track>, playing: String?, running: Boolean, onPlay: (In
                         .clip(CircleShape).clickable(onClickLabel = if (page != index) "Select" else if (here && running) "Pause" else "Play") {
                             if (page == pager.currentPage) onPlay(page) else scope.launch { pager.animateScrollToPage(page) }
                         }.semantics { contentDescription = "${track.title} by ${track.artist}" },
-                ) { Disc(track.art, Modifier.fillMaxSize()) { if (here) { meter.frame; meter.time * 24f } else 0f } }
+                ) { Disc(track.art, Modifier.fillMaxSize(), if (page == index && !pager.isScrollInProgress) film else null, !shell.playerOpen) { if (here) { meter.frame; meter.time * 24f } else 0f } }
             }
         }
     }

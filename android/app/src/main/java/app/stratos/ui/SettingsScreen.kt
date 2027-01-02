@@ -261,10 +261,11 @@ fun LookScreen(padding: PaddingValues) {
         }
         item("covers") {
             Group("Covers") {
-                Text("Moving covers", Modifier.padding(start = Gutter - 2.dp, top = 16.dp), style = Type.Row)
-                Text("Some albums have a cover that moves. Each one takes a few megabytes the first time.", Modifier.padding(start = Gutter - 2.dp, end = Gutter, top = 2.dp, bottom = 10.dp), Ink.Soft, style = Type.Small)
+                Text("Video covers", Modifier.padding(start = Gutter - 2.dp, top = 16.dp), style = Type.Row)
+                Text("Some albums have a cover that’s a short film. On mobile data a small one is used, a megabyte or two.", Modifier.padding(start = Gutter - 2.dp, end = Gutter, top = 2.dp, bottom = 10.dp), Ink.Soft, style = Type.Small)
                 val choices = listOf("wifi", "always", "off")
                 Tabs(listOf("On Wi-Fi", "Always", "Off"), choices.indexOf(s.movingCovers).coerceAtLeast(0), Modifier.padding(bottom = 6.dp)) { i -> prefs.update { it.copy(movingCovers = choices[i]) } }
+                SettingRow("Show them in the player", "They take the place of the player screen. Tap to go back to yours.", s.filmsFill) { prefs.update { it.copy(filmsFill = !it.filmsFill) } }
                 SettingRow("Smaller covers on mobile data", "Less sharp, and about a fifth of the data", s.smallCovers) { prefs.update { it.copy(smallCovers = !it.smallCovers) } }
             }
         }
