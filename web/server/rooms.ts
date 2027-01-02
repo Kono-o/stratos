@@ -8,23 +8,24 @@ const song = z.strictObject({ id: video, title:z.string().trim().min(1).max(400)
 export const createRoom = z.strictObject({ name:z.string().trim().min(1).max(60),
   kind:z.enum(["playlist","party","blend","device"]), guest:z.string().max(60).default(""), editor:z.boolean().default(true) });
 export const editRoom = z.strictObject({
-  revision:z.int().positive(), member:z.string().trim().max(60).optional(),action:z.enum(["invite","revoke","accept","close","append","remove","up","vote","undo","picks","play","pause","editor","listener"]),
+  revision:z.int().positive(), member:z.string().trim().max(60).optional(),action:z.enum(["offerHost","cancelHost","acceptHost","invite","revoke","accept","close","append","remove","up","vote","undo","picks","play","pause","editor","listener"]),
   tracks:z.array(song).min(1).max(50).optional(), id:video.optional(), position:z.int().min(0).max(604800000).default(0)
 });
 type Song = z.infer<typeof song>;
 type State = Omit<z.infer<typeof createRoom>,"guest"> & {
+  hostOffer?:string, scores?:number[],
   members?:Record<string,{handle:string,accepted:boolean,editor:boolean}>,
   accepted:boolean, tracks:Song[], previous?:Song[], own:Song[], other:Song[], votes:Record<string,string[]>,
   current:string, position:number, playing:boolean, started:number, history:string[]
 };
-type Room = {viewer:string,id:string, revision:number, owner:string, guest:string|null, mine:boolean, state:State};
+type Room = {viewer:string,id:string, revision:number, owner_id:string, owner:string, guest:string|null, mine:boolean, state:State};
 const visible = `from listening_rooms r join "user" a on a.id=r.owner_id left join "user" b on b.id=r.guest_id
  where (r.owner_id=$1 or r.guest_id=$1 or (r.state->'members') ? $1)
  and (r.owner_id=$1 or not exists (select 1 from blocks where
    (blocker=$1 and (blocked=r.owner_id or r.state->'members' ? blocked)) or
    (blocked=$1 and (blocker=r.owner_id or r.state->'members' ? blocker)))) and not exists
  (select 1 from blocks where (blocker=r.owner_id and blocked=r.guest_id) or (blocker=r.guest_id and blocked=r.owner_id))`;
-const fields = '$1::text as viewer,r.id,r.revision,a.username as owner,b.username as guest,r.owner_id=$1 as mine';
+const fields = '$1::text as viewer,r.owner_id,r.id,r.revision,a.username as owner,b.username as guest,r.owner_id=$1 as mine';
 // Advance from server time, so an idle host and late joins see the same song.
 function timeline(s:State) {
   let index=s.tracks.findIndex(t=>t.id===s.current);
@@ -47,7 +48,11 @@ function view(room:Room, summary=false) {
   }
   if(summary || !base.accepted && !mine) return base;
   const overlap=s.own.filter(t=>s.other.some(x=>x.id===t.id)).length;
-  return {...base,members:Object.values(s.members??{}).filter(m=>mine||m.accepted),tracks:s.tracks,history:s.history,undo:!!s.previous,...timeline(s),
+  const offered=s.hostOffer && s.members?.[s.hostOffer]?.accepted;
+  const artists=new Set(s.own.map(t=>t.artist.trim().toLowerCase()).filter(Boolean));
+  const sharedArtists= s.kind==="blend" && s.tracks.length ? [...new Set(s.other.map(t=>t.artist.trim()).filter(a=>artists.has(a.toLowerCase())).map(a=>a.toLowerCase()))] : [];
+  return {...base,hostOffer:offered && mine?s.members![s.hostOffer!].handle:null,
+    canAcceptHost:!!offered && s.hostOffer===room.viewer,sharedArtists,scores:s.scores??[],members:Object.values(s.members??{}).filter(m=>mine||m.accepted),tracks:s.tracks,history:s.history,undo:!!s.previous,...timeline(s),
     votes:Object.fromEntries(Object.entries(s.votes).map(([k,v])=>[k,v.length])),
     compatibility:s.own.length && s.other.length ? Math.round(100*overlap/s.tracks.length) : -1};
 }
@@ -96,6 +101,7 @@ export async function updateRoom(uid:string,id:string,e:z.infer<typeof editRoom>
   const member=members?.[uid];
   const actor=r.mine?r.owner:member?.handle??r.guest;
   const removeMember=(key:string)=>{
+    if(s.hostOffer===key) delete s.hostOffer;
     delete members![key];
     for(const votes of Object.values(s.votes)){
       const index=votes.indexOf(key);
@@ -112,6 +118,30 @@ export async function updateRoom(uid:string,id:string,e:z.infer<typeof editRoom>
   const index=s.tracks.findIndex(t=>t.id===e.id);
   const role=uid;
   switch(e.action) {
+    case "offerHost": {
+      if(!r.mine || !members || s.kind!=="party") throw deny();
+      const key=Object.keys(members).find(k=>members[k].accepted && members[k].handle===e.member);
+      if(!key) throw invalid();
+      s.hostOffer=key;
+      break;
+    }
+    case "cancelHost":
+      if(!s.hostOffer || (!r.mine && uid!==s.hostOffer)) throw deny();
+      delete s.hostOffer;
+      break;
+    case "acceptHost": {
+      if(r.mine || s.kind!=="party" || !members || !member?.accepted || s.hostOffer!==uid) throw deny();
+      delete s.hostOffer;
+      delete members[uid];
+      members[r.owner_id]={handle:r.owner,accepted:true,editor:true};
+      s.history=[actor+" · took over from @"+r.owner,...s.history].slice(0,20);
+      // Move membership and ownership in one revision. Preserve votes and playback position.
+      const rows=await query(`update listening_rooms set owner_id=$1,state=$2,revision=revision+1,changed_at=now()
+        where id=$3 and revision=$4 and owner_id=$5 and (select count(*) from listening_rooms where owner_id=$1)<40
+        returning id`,[uid,JSON.stringify(s),id,r.revision,r.owner_id]);
+      if(!rows.length) throw conflict();
+      return view(await roomFor(uid,id));
+    }
     case "invite": {
       if(!r.mine || !members || !e.member || Object.keys(members).length>=24) throw deny();
       const [person]=await query<{id:string,username:string}>(`select id, username from "user" u
@@ -154,7 +184,12 @@ export async function updateRoom(uid:string,id:string,e:z.infer<typeof editRoom>
       const mix=new Map<string,Song>();
       if(s.own.length && s.other.length) for(let i=0;i<Math.max(s.own.length,s.other.length);i++)
         for(const t of [s.own[i],s.other[i]]) if(t) mix.set(t.id,t);
-      s.tracks=[...mix.values()];break;
+      s.tracks=[...mix.values()];
+      if(mix.size) {
+        const score=Math.round(100*(s.own.length+s.other.length-mix.size)/mix.size);
+        s.scores=[...(s.scores??[]),score].slice(-12);
+      }
+      break;
     }
     default: {
       if(s.kind==="blend" || !r.mine && !(member?.editor??s.editor)) throw deny();

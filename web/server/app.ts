@@ -6,7 +6,7 @@ import { auth, HANDLE, RESERVED } from "./auth.ts";
 import { pool, query } from "./db.ts";
 
 type User = { id: string; name: string; username?: string | null; bio?: string | null };
-type Env = { Variables: { me: User | null } };
+type Env = { Variables: { me: User | null; sessionId: string } };
 
 const id = z.string().min(1).max(600);
 const text = (max: number) => z.string().max(max);
@@ -126,6 +126,7 @@ app.all("/auth/*", c => c.json({ message: "Update Stratos to use username sign-i
 
 app.use("*", async (c, next) => {
   const session = c.req.header("authorization") ? await auth.api.getSession({ headers: c.req.raw.headers }) : null;
+  c.set("sessionId",session?.session.id ?? "");
   c.set("me", (session?.user as User | undefined) ?? null);
   await next();
 });
@@ -157,10 +158,25 @@ app.get("/playlists/:id", async (c) => {
   return c.json(found);
 });
 
-const signedIn = new Hono<{ Variables: { me: User } }>();
+const signedIn = new Hono<{ Variables: { me: User; sessionId:string } }>();
 signedIn.use("*", async (c, next) => {
   if (!c.get("me")) throw new HTTPException(401, { message: "Sign in to continue" });
   await next();
+});
+
+signedIn.get("/devices", async c=>{
+  c.header("Cache-Control","no-store");
+  const rows=await query(`select id, id=$2 as current, left(coalesce("userAgent",''),100) as agent,
+    floor(extract(epoch from "createdAt")*1000)::float8 as started
+    from "session" where "userId"=$1 and "expiresAt">now()
+    order by "createdAt" desc limit 100`,[c.get("me").id,c.get("sessionId")]);
+  return c.json(rows);
+});
+signedIn.delete("/devices/:id",async c=>{
+  const rows=await query(`delete from "session" where "userId"=$1 and id=$2 and id<>$3 returning id`,
+    [c.get("me").id,c.req.param("id"),c.get("sessionId")]);
+  if(!rows.length) throw new HTTPException(404,{message:"Other session unavailable"});
+  return c.json({ok:true});
 });
 
 const playbackBackup=z.strictObject({
@@ -182,10 +198,25 @@ signedIn.get("/playback-backup",async c=>{
   return c.json(row.data);
 });
 signedIn.put("/playback-backup",async c=>{
-  const data=JSON.stringify(await read(c.req.raw,playbackBackup));
+  const data=JSON.stringify({...await read(c.req.raw,playbackBackup),revision:crypto.randomUUID()});
   if(data.length>750000) throw new HTTPException(413,{message:"Playback backup too large"});
   await query("insert into playback_backups(user_id,data) values($1,$2) on conflict (user_id) do update set data=excluded.data",[c.get("me").id,data]);
   return c.json({ok:true});
+});
+// A conditional update cannot recreate a deleted backup or overwrite a concurrent edit.
+signedIn.post("/playback-backup",async c=>{
+  const input=await read(c.req.raw,z.strictObject({
+    expected:z.union([z.uuid(),z.literal("legacy"),z.literal("create")]),data:playbackBackup
+  }));
+  const revision=crypto.randomUUID();
+  const body=JSON.stringify({...input.data,revision});
+  if(body.length>750000) throw new HTTPException(413,{message:"Playback backup too large"});
+  const uid=c.get("me").id;
+  const rows=input.expected==="create"
+    ? await query("insert into playback_backups(user_id,data) values($1,$2) on conflict do nothing returning user_id",[uid,body])
+    : await query("update playback_backups set data=$2 where user_id=$1 and coalesce(data->>'revision','legacy')=$3 returning user_id",[uid,body,input.expected]);
+  if(!rows.length) throw new HTTPException(409,{message:"Playback backup changed. Sync again."});
+  return c.json({revision});
 });
 signedIn.delete("/playback-backup",async c=>{
   await query("delete from playback_backups where user_id=$1",[c.get("me").id]);

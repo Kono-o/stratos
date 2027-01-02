@@ -2,6 +2,7 @@ package app.stratos
 
 import app.stratos.data.*
 import java.time.ZoneId
+import java.time.LocalDate
 import java.time.ZonedDateTime
 import org.junit.Assert.*
 import org.junit.Test
@@ -95,5 +96,21 @@ class ListeningStatsTest {
         val picks = recommendations(stats, listOf(other, track, jazz).map { RuleSong(it, false, false) },
             emptyList(), null, DiscoveryMode.CLOSE, false, emptySet(), listOf("JAZZ"))
         assertEquals(listOf(track, other, jazz), picks.map { it.track })
+    }
+
+    @Test fun customRangeSpansShortDayAndClampsToday() {
+        val day=LocalDate.of(2026,3,8)
+        val range=Period.dates(day,day,at(10),zone)
+        assertEquals(23*3600000L,range.now-range.start+1)
+        assertEquals(24*3600000L,range.start-range.previous)
+        assertEquals(at(10),Period.dates(day,day.plusDays(2),at(10),zone).now)
+    }
+
+    @Test fun memoriesOnlyIncludeEarlierYearsInSameQuarter() {
+        val dates=MemoryDates(LocalDate.of(2027,1,10),zone)
+        dates.add(PlayTime(1,at(5),500,"a"))
+        dates.add(PlayTime(2,at(5)+40*86400000L,500,"b"))
+        assertEquals(setOf("a"),dates.quarter.keys)
+        assertTrue(dates.month.isEmpty())
     }
 }

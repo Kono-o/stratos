@@ -1,5 +1,9 @@
 package app.stratos.ui
 
+import android.app.DatePickerDialog
+import androidx.compose.ui.platform.LocalContext
+import java.time.LocalDate
+import java.time.ZoneId
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -34,15 +38,46 @@ fun ListeningScreen(openDiscovery: Boolean, padding: PaddingValues) {
     val currentYear = java.time.LocalDate.now().year
     var selectedYear by rememberSaveable { mutableIntStateOf((currentYear - 1).coerceAtLeast(1970)) }
     val year = if (section == 5) selectedYear.coerceAtMost(currentYear) else null
-    val days = if (section >= 4) 0 else windows[window]
+    val today=LocalDate.now()
+    var startDay by rememberSaveable { mutableLongStateOf(today.minusDays(29).toEpochDay()) }
+    var endDay by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
+    val custom=window==windows.size && (section<2 || section==6)
+    val from=LocalDate.ofEpochDay(startDay).coerceAtMost(today)
+    val through=LocalDate.ofEpochDay(endDay).coerceIn(from,today)
+    val days = when {
+        section==4 || section==5 -> 0
+        custom -> (through.toEpochDay()-from.toEpochDay()+1).toInt()
+        else -> windows.getOrElse(window){30}
+    }
     Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
         Row(Modifier.fillMaxWidth().padding(horizontal = Gutter - 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconKey(R.drawable.ic_arrow_back, "Back") { shell.nav.popBackStack() }
             Text("Listening", Modifier.weight(1f).padding(start = 10.dp), style = Type.Title)
             IconKey(R.drawable.ic_refresh_stats, "Refresh listening data") { revision++ }
         }
-        Tabs(listOf("Overview", "Taste DNA", "Discover", "Mixes", "Memories", "Recap"), section) { section = it }
-        if (section < 4) Tabs(listOf("7 days", "30 days", "90 days", "Year", "All"), window) { window = it }
+        Tabs(listOf("Overview", "Taste DNA", "Discover", "Mixes", "Memories", "Recap", "Sessions"), section) { section = it }
+        if (section < 4 || section==6) {
+            val labels=listOf("7 days","30 days","90 days","Year","All") + if(section<2 || section==6) listOf("Custom") else emptyList()
+            Tabs(labels,if(window in labels.indices) window else 1) { window=it }
+        }
+        if(custom) {
+            val context=LocalContext.current
+            val zone=ZoneId.systemDefault()
+            fun pick(start:Boolean) {
+                val date=if(start) from else through
+                DatePickerDialog(context,{ _,y,m,d ->
+                    val day=LocalDate.of(y,m+1,d).toEpochDay()
+                    if(start) { startDay=day; endDay=maxOf(endDay,day) } else endDay=day
+                },date.year,date.monthValue-1,date.dayOfMonth).apply {
+                    datePicker.minDate=(if(start) LocalDate.of(1970,1,1) else from).atStartOfDay(zone).toInstant().toEpochMilli()
+                    datePicker.maxDate=System.currentTimeMillis()
+                }.show()
+            }
+            Row(Modifier.padding(horizontal=Gutter),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                Action("From $from",Modifier.weight(1f),primary=false){pick(true)}
+                Action("To $through",Modifier.weight(1f),primary=false){pick(false)}
+            }
+        }
         if (year != null) {
             Row(Modifier.fillMaxWidth().padding(horizontal = Gutter), verticalAlignment = Alignment.CenterVertically) {
                 IconKey(R.drawable.ic_arrow_back, "Previous year", enabled = year > 1970) { selectedYear = year - 1 }
@@ -52,10 +87,10 @@ fun ListeningScreen(openDiscovery: Boolean, padding: PaddingValues) {
                 IconKey(R.drawable.ic_chevron_right, "Next year", enabled = year < currentYear) { selectedYear = year + 1 }
             }
         }
-        key(days, year, revision) {
+        key(days, year, revision, custom, if(custom) from else null) {
             var failed by remember { mutableStateOf(false) }
             val data by produceState<ListeningStats?>(null) {
-                value = attempt { shell.library.listeningStats(days, year) }
+                value = attempt { shell.library.listeningStats(days, year, if(custom) Period.dates(from,through,System.currentTimeMillis(),ZoneId.systemDefault()) else null) }
                 failed = value == null
             }
             val stats = data
@@ -66,6 +101,7 @@ fun ListeningScreen(openDiscovery: Boolean, padding: PaddingValues) {
                 section == 3 || section == 4 -> key(section) {
                     CollectionScreen(stats, bottom, offline, if (section == 4) memory else options, length, section == 4)
                 }
+                section == 6 -> Timeline(stats.period,bottom)
                 section == 2 -> Discover(stats, bottom, mode, offline)
                 else -> key(section) {
                     val now = shell.player.now.watch(shell.player.now.value)
@@ -372,11 +408,16 @@ private fun CollectionScreen(
                 Tabs(Memory.entries.map { it.label }, option) { option = it }
                 Text(when (Memory.entries[option]) {
                     Memory.FIRST -> "Your earliest recorded play of each song, oldest first."
+                    Memory.QUARTER -> "Songs from the same three-month calendar quarter in earlier years."
                     Memory.MONTH -> "Songs you played this calendar month in earlier years."
                     Memory.TODAY -> "Songs you played on today’s date in earlier years."
                     Memory.STREAK -> "Songs from your longest run of listening days · ${count(stats.hours.longestStreak, "day")}"
                 } + " Up to 100 songs from this device.", Modifier.padding(Gutter), style = Type.Small, color = Ink.Soft)
             } else {
+                val suggestion=suggestedMix(java.time.LocalTime.now().hour)
+                if(option!=suggestion.ordinal) SettingRow("Try ${suggestion.label}","Suggested for this time of day on your phone") {
+                    option=suggestion.ordinal
+                }
                 Tabs(ContextMix.entries.map { it.label }, option) { option = it }
                 Tabs(lengths.map { "$it min" }, lengthIndex) { lengthIndex = it }
                 Text("Uses tempo, tags, likes and plays in the selected period. Whole songs only. Unknown lengths count as 3½ minutes.",
@@ -405,6 +446,63 @@ private fun CollectionScreen(
                     val song = songs[i]
                     TrackRow(song, playing = current == song.id, detail = "${song.artist} · ${picks[i].reason}",
                         onMore = { shell.sheet = Sheet.TrackMenu(song) }) { shell.player.play(songs, i, offline = offline) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Timeline(period:Period,bottom:androidx.compose.ui.unit.Dp) {
+    val shell=LocalShell.current
+    val data by produceState<List<ListeningSession>?>(null,period) {
+        value=attempt { shell.library.timeline(period) }.orEmpty()
+    }
+    val groups=data ?: return
+    val byTrack=remember(groups){ groups.flatMap { it.plays }.groupBy { it.track.id } }
+    val formatter=remember { java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy · HH:mm") }
+    var selected by remember { mutableStateOf<String?>(null) }
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(bottom=bottom)) {
+        item {
+            Text("Up to 500 recent detailed plays, including skips. A new player session or a 30-minute break starts a group. Tap a song for its recorded habits.",
+                Modifier.padding(Gutter),style=Type.Small,color=Ink.Soft)
+            if(groups.isEmpty()) Notice("No detailed plays","Choose another period or enable detailed history in Storage and privacy.")
+        }
+        groups.forEachIndexed { i,group ->
+            val songs=group.plays.map { it.track }
+            item("session-$i") {
+                val offset=group.first.detail.offsetMinutes?.takeIf { it in -1080..1080 }?.let { java.time.ZoneOffset.ofTotalSeconds(it*60) }
+                val date=java.time.Instant.ofEpochMilli(group.first.at).atZone(offset ?: ZoneId.systemDefault())
+                SectionTitle(formatter.format(date),action="Replay"){shell.player.play(songs)}
+                val repeats=if(group.longestRepeat>1) " · ${group.longestRepeat} in a row" else ""
+                SettingRow("${count(songs.size,"play")} · ${duration(group.duration)}$repeats","Save this session as a playlist") {
+                    shell.sheet=Sheet.AddTo(songs)
+                }
+            }
+            items(songs.size) { index ->
+                val entry=group.plays[index]
+                val song=entry.track
+                val key="$i-$index"
+                val outcome=when(entry.detail.outcome) {
+                    "skip" -> "Skipped"
+                    "repeat" -> "Repeated"
+                    "auto","ended" -> "Reached end"
+                    else -> "Played"
+                }
+                TrackRow(song,detail="${song.artist} · $outcome · ${duration(entry.ms)}",onMore={shell.sheet=Sheet.TrackMenu(song)}) {
+                    selected=if(selected==key) null else key
+                }
+                if(selected==key) CardBody {
+                    val rows=byTrack.getValue(song.id)
+                    val passage=mostPlayedPassage(rows)
+                    PairLine("Detailed plays in this view",rows.size.toString())
+                    PairLine("Skips",rows.count { it.detail.outcome=="skip" }.toString())
+                    PairLine("Reached end",rows.count { it.detail.outcome in listOf("auto","ended","repeat") }.toString())
+                    PairLine("Total time",duration(rows.sumOf { it.ms }))
+                    PairLine("Rewound",duration(rows.sumOf { it.detail.backwardMs }))
+                    PairLine("Pauses / seeks","${rows.sumOf { it.detail.pauses }} / ${rows.sumOf { it.detail.seeks }}")
+                    if(passage!=null) PairLine("Most heard section ≈","${clock(passage.start)} – ${clock(passage.end)}")
+                    Action("Play song",Modifier.fillMaxWidth()){shell.player.play(listOf(song))}
                 }
             }
         }

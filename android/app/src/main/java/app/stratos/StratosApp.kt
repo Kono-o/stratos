@@ -25,6 +25,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -48,6 +51,12 @@ class Graph(app: Application) {
     private val autoTried = ConcurrentHashMap.newKeySet<String>()
 
     init {
+        scope.launch {
+            prefs.settings.map { Triple(it.songGroups,it.collections,it.bookmarks) }
+                .distinctUntilChanged().drop(1).collect {
+                    if(prefs.autoPlayback.value && !prefs.privacy.active) cloud.requestSync()
+                }
+        }
         // YouTube songs arrive with only an upload title and channel name. Once one starts playing,
         // look up its details quietly so the player and the library show the proper artist and cover.
         scope.launch {

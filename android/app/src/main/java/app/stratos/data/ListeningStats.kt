@@ -18,6 +18,13 @@ data class Taste(val artists: List<TasteShare>, val genres: List<TasteShare>, va
 
 data class Period(val start: Long, val previous: Long, val now: Long) {
     companion object {
+        fun dates(from:LocalDate,through:LocalDate,now:Long,zone:ZoneId):Period {
+            require(!through.isBefore(from) && !through.isAfter(Instant.ofEpochMilli(now).atZone(zone).toLocalDate()))
+            val count=through.toEpochDay()-from.toEpochDay()+1
+            fun start(day:LocalDate)=day.atStartOfDay(zone).toInstant().toEpochMilli()
+            return Period(start(from),start(from.minusDays(count)),minOf(now,start(through.plusDays(1))-1))
+        }
+
         fun calendarYear(year: Int, now: Long, zone: ZoneId): Period {
             fun start(y: Int) = LocalDate.of(y, 1, 1).atStartOfDay(zone).toInstant().toEpochMilli()
             require(year >= 1970 && start(year) <= now)
@@ -135,10 +142,10 @@ data class ListeningStats(
 }
 
 /** Read on demand. Keep compact totals, batch large queries and release full track objects after ranking. */
-suspend fun Library.listeningStats(days: Int, year: Int? = null): ListeningStats = withContext(Dispatchers.Default) {
+suspend fun Library.listeningStats(days: Int, year: Int? = null, range:Period?=null): ListeningStats = withContext(Dispatchers.Default) {
     val zone = ZoneId.systemDefault()
     val now = System.currentTimeMillis()
-    val period = if (year == null) Period.endingAt(days, now, zone) else Period.calendarYear(year, now, zone)
+    val period = range ?: if (year == null) Period.endingAt(days, now, zone) else Period.calendarYear(year, now, zone)
     val totals = dao.songTotals(period.start, period.previous, period.now).associateBy { it.trackId }
     val hours = ListeningHours(zone, period.now)
     var cursor = 0L

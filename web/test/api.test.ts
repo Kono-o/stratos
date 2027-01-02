@@ -52,6 +52,66 @@ test("private playback backups and playback advancing on a shared clock",async()
   await call("ada","POST",r,{revision:3,action:"close"});
 });
 
+test("device management revokes only another session for this account",async()=>{
+  const login=await call(null,"POST","/auth/sign-in/username",{username:"ada",password:"correct horse"});
+  tokens.second=login.body.token;
+  const devices=await call("ada","GET","/devices");
+  assert.equal(devices.status,200);
+  assert.equal(devices.body.length,2);
+  assert.deepEqual(Object.keys(devices.body[0]).sort(),["agent","current","id","started"]);
+  const current=devices.body.find((d:{current:boolean})=>d.current);
+  const other=devices.body.find((d:{current:boolean})=>!d.current);
+  assert.equal((await call("ada","DELETE","/devices/"+current.id)).status,404);
+  assert.equal((await call("ben","DELETE","/devices/"+other.id)).status,404);
+  assert.equal((await call("second","GET","/devices")).status,200);
+  assert.equal((await call("ada","DELETE","/devices/"+other.id)).status,200);
+  assert.equal((await call("second","GET","/devices")).status,401);
+  assert.equal((await call("ada","GET","/devices")).body.length,1);
+});
+
+test("conditional backup updates reject concurrent writers and deleted replicas",async()=>{
+  const path="/playback-backup";
+  const save=(expected:string)=>call("ada","POST",path,{expected,data:{version:1}});
+  const result=await save("create");
+  assert.equal(result.status,200);
+  assert.equal((await save("create")).status,409);
+  const a=result.body.revision;
+  const race=await Promise.all([save(a),save(a)]);
+  assert.deepEqual(race.map(x=>x.status).sort(),[200,409]);
+  const current=(await call("ada","GET",path)).body.revision;
+  assert.notEqual(current,a);
+  await call("ada","DELETE",path);
+  assert.equal((await save(current)).status,409);
+  assert.equal((await call("ada","GET",path)).status,404);
+});
+
+test("party host transfer needs consent and keeps queue, votes and permissions",async()=>{
+  const path="/rooms/"+(await call("ada","POST","/rooms",{kind:"party",name:"Party",guest:"ben"})).body.id;
+  const edit=(user:string,revision:number,action:string,more={})=>call(user,"POST",path,{revision,action,...more});
+  assert.equal((await edit("ada",1,"offerHost",{member:"ben"})).status,400);
+  await edit("ben",1,"accept");
+  const song={id:"yt:abcdefghijk",title:"One",artist:"Test",durationMs:60000};
+  await edit("ada",2,"append",{tracks:[song]});
+  await edit("ben",3,"vote",{id:song.id});
+  await edit("ada",4,"play",{id:song.id});
+  assert.equal((await edit("ben",5,"acceptHost")).status,403);
+  assert.equal((await edit("ada",5,"offerHost",{member:"ben"})).body.hostOffer,"ben");
+  assert.equal((await call("ben","GET",path)).body.canAcceptHost,true);
+  await edit("ben",6,"cancelHost");
+  assert.equal((await edit("ben",7,"acceptHost")).status,403);
+  await edit("ada",7,"offerHost",{member:"ben"});
+  assert.equal((await edit("ben",6,"acceptHost")).status,409);
+  const result=await edit("ben",8,"acceptHost");
+  assert.equal(result.body.owner,"ben");
+  assert.equal(result.body.mine,true);
+  assert.equal(result.body.current,song.id);
+  assert.equal(result.body.votes[song.id],1);
+  assert.equal(result.body.members[0].handle,"ada");
+  assert.equal((await edit("ada",9,"pause",{id:song.id})).status,403);
+  assert.equal((await edit("ben",9,"pause",{id:song.id})).status,200);
+  await edit("ben",10,"close");
+});
+
 test("group playlists require individual consent and immediate revocation",async()=>{
   const made=await call("ada","POST","/rooms",{kind:"playlist",name:"Group",guest:"ben"});
   const path="/rooms/"+made.body.id;
@@ -111,6 +171,9 @@ test("private devices and mutual blend disclosure",async()=>{
   assert.deepEqual(first.body.tracks,[]);
   const mix=await call("ben","POST",path,{revision:3,action:"picks",tracks:[t,{...t,id:"yt:12345678901"}]});
   assert.equal(mix.body.compatibility,50);
+  assert.deepEqual(first.body.sharedArtists,[]);
+  assert.deepEqual(mix.body.scores,[50]);
+  assert.deepEqual(mix.body.sharedArtists,["b"]);
   assert.equal(mix.body.tracks.length,2);
   assert.equal((await call("ben","POST",path,{revision:4,action:"close"})).status,200);
   assert.equal((await call("ada","GET",path)).status,404);

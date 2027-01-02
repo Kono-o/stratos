@@ -685,7 +685,8 @@ fun EqPanel(modifier: Modifier = Modifier) {
     val lit by animateFloatAsState(if (s.eqOn) 1f else 0f, tween(200), label = "on")
     Column(modifier) {
         Row(Modifier.fillMaxWidth().weight(1f)) {
-            EqBands.forEachIndexed { i, hz ->
+            EqBands.forEachIndexed { i, centre ->
+                val hz = s.tuning[i]?.hz?.toFloat() ?: centre
                 val gain = s.eq.getOrElse(i) { 0f }
                 val shown by animateFloatAsState(gain, spring(.65f, 500f), label = "gain")
                 val current by rememberUpdatedState(gain)
@@ -693,7 +694,7 @@ fun EqPanel(modifier: Modifier = Modifier) {
                 Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
                     Canvas(
                         Modifier.weight(1f).fillMaxWidth().semantics {
-                            contentDescription = "$name hertz"
+                            contentDescription = "${hz.toInt()} hertz"
                             stateDescription = "%+.0f decibels".format(gain)
                             progressBarRangeInfo = ProgressBarRangeInfo(gain, -EQ_RANGE..EQ_RANGE)
                             setProgress { v -> prefs.update { p -> p.copy(eqOn = true, eq = p.eq.mapIndexed { j, g -> if (j == i) v.coerceIn(-EQ_RANGE, EQ_RANGE) else g }) }; true }
@@ -729,7 +730,7 @@ fun EqPanel(modifier: Modifier = Modifier) {
         Row(Modifier.padding(top = 12.dp).fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(7.dp)) {
             Key("Equaliser", Modifier.size(62.dp, 46.dp).semantics { stateDescription = if (s.eqOn) "On" else "Off" }, s.eqOn, onClick = { prefs.update { it.copy(eqOn = !it.eqOn) } }) { Text(if (s.eqOn) "On" else "Off", Modifier.padding(bottom = 5.dp), LocalContentColor.current, style = Type.Tab) }
             EqPresets.forEach { (name, values) ->
-                Key(name, Modifier.height(46.dp), s.eqOn && s.eq == values, onClick = { prefs.update { it.copy(eqOn = true, eq = values) } }) { Text(name, Modifier.padding(start = 15.dp, end = 15.dp, bottom = 5.dp), LocalContentColor.current, style = Type.Tab, maxLines = 1) }
+                Key(name, Modifier.height(46.dp), s.eqOn && s.tuning.isEmpty() && s.eq == values, onClick = { prefs.update { it.copy(eqOn = true, eq = values, tuning = emptyMap()) } }) { Text(name, Modifier.padding(start = 15.dp, end = 15.dp, bottom = 5.dp), LocalContentColor.current, style = Type.Tab, maxLines = 1) }
             }
         }
     }
@@ -828,14 +829,26 @@ private fun Queue() {
     val shell = LocalShell.current
     val queue = shell.player.queue.watch(shell.player.queue.value)
     val pins = shell.player.pins.watch(shell.player.pins.value)
+    val reasons=shell.player.pickReasons.watch(emptyMap())
+    var chooseSource by remember { mutableStateOf(false) }
     val undo = shell.player.canUndo.watch(false)
     val now = shell.player.now.watch(shell.player.now.value)
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("${now.index + 1} of ${queue.size}", Modifier.weight(1f), Ink.GlowSoft, style = Type.Lit)
             val upcoming = now.index < queue.lastIndex
-            IconButton(R.drawable.ic_refresh_stats,"Replace unpinned songs from my library",tint=Ink.Glow,size=20.dp,enabled=upcoming) {
-                shell.act { shell.player.refreshUpcoming() }
+            Box {
+                IconButton(R.drawable.ic_refresh_stats,"Choose how to replace unpinned songs",tint=Ink.Glow,size=20.dp,enabled=upcoming) {
+                    chooseSource=true
+                }
+                androidx.compose.material3.DropdownMenu(expanded=chooseSource,onDismissRequest={chooseSource=false}) {
+                    app.stratos.play.QueueSource.entries.forEach { source ->
+                        androidx.compose.material3.DropdownMenuItem(text={Text(source.label)},onClick={
+                            chooseSource=false
+                            shell.act { shell.player.refreshUpcoming(source) }
+                        })
+                    }
+                }
             }
             IconButton(R.drawable.ic_undo, "Undo queue edit", tint = Ink.Glow, size = 20.dp, enabled = undo) { shell.player.undoQueueEdit() }
             IconButton(R.drawable.ic_shuffle, "Reshuffle unpinned songs", tint = Ink.Glow, size = 22.dp, enabled = upcoming) { shell.player.reshuffle() }
@@ -851,7 +864,8 @@ private fun Queue() {
             // Rows are keyed by position, so a drag keeps hold of its row while songs move through it.
             items(queue.size) { i ->
                 val track = queue[i]
-                TrackRow(track, showArt = false, number = i + 1, playing = i == now.index, trailing = {
+                TrackRow(track, showArt = false, number = i + 1, playing = i == now.index,
+                    detail=reasons[track.id]?.let { "${track.artist} · $it" },trailing = {
                     if (i > now.index) {
                         val pinned = i in pins
                         IconButton(if (pinned) R.drawable.ic_pin_fill else R.drawable.ic_pin,

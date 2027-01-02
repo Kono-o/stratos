@@ -24,3 +24,31 @@ internal fun mergeGroups(local:List<List<String>>,remote:List<List<String>>):Lis
         group.size>=2 && group.distinct().size==group.size && group.none { it in used } && used.addAll(group)
     }
 }
+
+/** Reconcile edits against the last successful sync. Local changes win a same-key conflict. */
+internal fun reconcilePlayback(base:PlaybackBackup?,local:PlaybackBackup,remote:PlaybackBackup):PlaybackBackup {
+    val options=remote.collections.toMutableMap()
+    val old=base?.collections.orEmpty()
+    for(key in old.keys+local.collections.keys) {
+        val value=local.collections[key]
+        if(value!=old[key]) {
+            if(value==null) options.remove(key) else options[key]=value
+        }
+    }
+    val prior=base?.groups.orEmpty().toSet()
+    val here=local.groups.toSet()
+    val groups=mergeGroups(local.groups.filterNot { it in prior },
+        remote.groups.filter { it !in prior || it in here })
+    val episodes=remote.episodes.associateBy { it.trackId }.toMutableMap()
+    val last=base?.episodes.orEmpty().associateBy { it.trackId }
+    for(entry in local.episodes) {
+        val other=episodes[entry.trackId]
+        val previous=last[entry.trackId]
+        val latest=if(other!=null && other.updatedAt>entry.updatedAt) other else entry
+        val oldMarks=previous?.marks.orEmpty().toSet()
+        val marks=if(other==null) entry.marks else
+            ((other.marks - (oldMarks-entry.marks)) + (entry.marks-oldMarks)).distinct().takeLast(30).sorted()
+        episodes[entry.trackId]=latest.copy(marks=marks)
+    }
+    return PlaybackBackup(1,groups,options,episodes.values.sortedByDescending { it.updatedAt }.take(500))
+}

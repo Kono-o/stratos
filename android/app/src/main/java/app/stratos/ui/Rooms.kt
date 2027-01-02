@@ -45,7 +45,8 @@ private fun Rooms(padding: PaddingValues) {
     var invite by remember(active?.id) { mutableStateOf("") }
     val leaving=active!=null && !active.mine && active.kind in listOf("party","playlist")
     var confirm by remember { mutableStateOf(false) }
-    var join by remember(active?.id) { mutableStateOf(false) }
+    val joined = shell.player.joinedRoom.watch(shell.player.joinedRoom.value)
+    val join = joined!=null && joined.id==active?.id
     var name by remember { mutableStateOf("") }
     var guest by remember { mutableStateOf("") }
     var kind by remember { mutableIntStateOf(0) }
@@ -68,24 +69,27 @@ private fun Rooms(padding: PaddingValues) {
         }
     }
     fun edit(action:String, id:String?=null, songs:List<SharedSong>?=null, pos:Long=0, member:String?=null) {
-        if (active!=null) change { cloud.editRoom(active,action,id,songs,pos,member) }
+        if (active!=null) change {
+            cloud.editRoom(active,action,id,songs,pos,member).also { if(action=="close") shell.player.leaveRoom(active.id) }
+        }
     }
-    DisposableEffect(active?.id,join) {
-        val following=join
-        onDispose { if (following && active!=null) shell.player.leaveRoom(active.id) }
+    LaunchedEffect(joined,join,busy) {
+        if(join && joined!=null && !busy && joined.revision >= (room?.revision ?: 0)) room=joined
     }
     LaunchedEffect(active?.id,refresh,join) {
+        if(join && error==null) return@LaunchedEffect
         while (true) {
             try {
                 if (active==null) { rooms=cloud.rooms(); break }
                 val next=cloud.room(active.id)
                 if (!busy && room?.id==next.id && next.revision >= (room?.revision ?: 0)) {
                     room=next
-                    if (join) shell.player.followRoom(next)
+                    error=null
                 }
-                delay(if (join) 3000 else 12000)
+                if(join) break
+                delay(12000)
             } catch (e:CancellationException) { throw e }
-            catch (e:Exception) { error=e.message;join=false;break }
+            catch (e:Exception) { error=e.message;break }
         }
     }
     if (confirm) AlertDialog(onDismissRequest={confirm=false},title={Text(if(leaving)"Leave this room?" else "Close this room?")},
@@ -99,6 +103,9 @@ private fun Rooms(padding: PaddingValues) {
                 Text(active?.name ?: "Listening rooms",Modifier.weight(1f),style=Type.Section)
                 IconKey(R.drawable.ic_refresh_stats,"Refresh"){error=null; refresh++}
             }
+        }
+        if(joined!=null && !join) item {
+            SettingRow("Stop following ${joined.name}","Listening on this device"){shell.player.leaveRoom(joined.id)}
         }
         error?.let { item { Notice("Couldn’t update room",it,action="Refresh"){error=null;refresh++} } }
         if (active==null) {
@@ -130,7 +137,14 @@ private fun Rooms(padding: PaddingValues) {
                 if (!active.accepted && !active.mine) SettingRow("Accept invitation","Join @${active.owner} in this ${active.kind}"){edit("accept")}
                 if (!active.accepted && active.mine) Text("Waiting for your friend to join",Modifier.padding(Gutter),style=Type.Small)
                 if (active.accepted && active.live) {
-                    SettingRow("Play here","Follow the host while this screen is open. Replaces your current queue.",join){join=!join}
+                    SettingRow("Play here","Replace your queue and follow in the background. Stops after five minutes idle.",join){
+                        if(join) shell.player.leaveRoom(active.id) else shell.player.joinRoom(active)
+                    }
+                    if(active.canAcceptHost) {
+                        SettingRow("Accept host role","Take over playback and manage invitations"){edit("acceptHost")}
+                        SettingRow("Decline host role"){edit("cancelHost")}
+                    }
+                    if(active.hostOffer!=null) SettingRow("Cancel host offer","Waiting for @${active.hostOffer}"){edit("cancelHost")}
                     if (active.mine && active.current.isNotEmpty()) {
                         SettingRow(if(active.playing)"Pause everywhere" else "Resume everywhere",active.tracks.find{it.id==active.current}?.title){
                             edit(if(active.playing)"pause" else "play",active.current,pos=active.position)
@@ -152,6 +166,10 @@ private fun Rooms(padding: PaddingValues) {
                             SettingRow("@${member.handle}",label,member.editor) {
                                 edit(if(member.editor)"listener" else "editor",member=member.handle)
                             }
+                            if(active.kind=="party" && member.accepted && active.hostOffer==null)
+                                SettingRow("Offer host role to @${member.handle}","You’ll stay as an editor if they accept") {
+                                    edit("offerHost",member=member.handle)
+                                }
                             SettingRow(if(member.accepted)"Remove @${member.handle}" else "Cancel invitation for @${member.handle}") {
                                 edit("revoke",member=member.handle)
                             }
@@ -160,6 +178,8 @@ private fun Rooms(padding: PaddingValues) {
                 }
                 if (active.kind=="blend" && active.accepted) {
                     if(active.compatibility>=0) Text("${active.compatibility}% shared songs",Modifier.padding(Gutter),style=Type.Section)
+                    if(active.scores.size>1) Text("Recent matches · "+active.scores.joinToString(" → "){"$it%"},Modifier.padding(horizontal=Gutter),style=Type.Small)
+                    if(active.sharedArtists.isNotEmpty()) Text("Artists in common · "+active.sharedArtists.joinToString(),Modifier.padding(Gutter),style=Type.Body)
                     SettingRow("Share my queue","Replace my picks with the first 50 distinct YouTube Music songs"){
                         val picks=queue.mapNotNull(SharedSong::from).distinctBy{it.id}.take(50)
                         if(picks.isEmpty()) shell.graph.say("Queue music first") else edit("picks",songs=picks)

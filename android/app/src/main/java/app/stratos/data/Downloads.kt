@@ -1,6 +1,7 @@
 package app.stratos.data
 
 import android.content.Context
+import androidx.core.content.edit
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -32,10 +33,36 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.first
 
 class Downloads(private val context: Context, private val library: Library, private val prefs: Prefs) {
+    private val automaticEpisodes=context.getSharedPreferences("auto-episode-files",Context.MODE_PRIVATE)
+
+    internal fun markEpisode(row:DownloadRow) {
+        automaticEpisodes.edit { putLong(row.trackId,row.at) }
+    }
+
+    internal suspend fun cleanEpisodes(pinned:Set<String>) {
+        if(prefs.settings.value.cleanShows.isEmpty()) return
+        val cutoff=System.currentTimeMillis()-TimeUnit.DAYS.toMillis(7)
+        val graph=StratosApp.graph
+        for(row in library.dao.finishedDownloads(cutoff)) {
+            if(row.trackId in pinned || automaticEpisodes.getLong(row.trackId,-1)!=row.at) continue
+            queueLock.withLock {
+                val id=row.trackId
+                val track=library.dao.track(id)?.let(::decodeTrack) ?: return@withLock
+                val current=library.dao.episode(id) ?: return@withLock
+                val settings=prefs.settings.value
+                if(!current.finished || current.updatedAt>cutoff || prefs.privacy.active || settings.offlineMode ||
+                    !canCleanEpisode(track,settings,graph.player.queue.value) ||
+                    library.dao.download(id)!=row || automaticEpisodes.getLong(id,-1)!=row.at) return@withLock
+                library.removeDownload(id)
+                automaticEpisodes.edit { remove(id) }
+            }
+        }
+    }
+
     fun schedulePins() {
         val settings=prefs.settings.value
         val manager=WorkManager.getInstance(context)
-        if(settings.pinnedLists.isEmpty() && settings.autoShows.isEmpty() && !settings.releaseAlerts) {
+        if(settings.pinnedAlbums.isEmpty() && settings.pinnedLists.isEmpty() && settings.autoShows.isEmpty() && !settings.releaseAlerts && settings.releasePlaylist==null) {
             manager.cancelUniqueWork("refresh-pins")
             return
         }
@@ -47,9 +74,10 @@ class Downloads(private val context: Context, private val library: Library, priv
 
     private val queueLock=Mutex()
     /** Returns how many tracks were queued. Tracks whose source doesn't allow copies are left out. */
-    suspend fun save(tracks: List<Track>, automatic:Boolean=false): Int = queueLock.withLock {
+    suspend fun save(tracks: List<Track>, automatic:Boolean=false, subscribedShow:String?=null): Int = queueLock.withLock {
         check(!prefs.settings.value.offlineMode) { "Turn off offline mode to download songs" }
         val unique = tracks.filter { it.canSave && !it.isLocal }.distinctBy { it.id }
+        if(!automatic) automaticEpisodes.edit { unique.forEach { remove(it.id) } }
         val saved = unique.map { it.id }.chunked(400).flatMap { if(automatic) library.dao.knownDownloads(it) else library.dao.savedIds(it) }.toHashSet()
         val wanted = unique.filterNot { it.id in saved }
         library.remember(wanted)
@@ -57,7 +85,7 @@ class Downloads(private val context: Context, private val library: Library, priv
         wanted.forEach { track ->
             library.dao.putDownload(DownloadRow(track.id, "active", at = System.currentTimeMillis()))
             val work = OneTimeWorkRequestBuilder<DownloadWorker>()
-                .setInputData(workDataOf("id" to track.id))
+                .setInputData(workDataOf("id" to track.id,"autoEpisode" to (automatic && subscribedShow!=null && track.showId==subscribedShow && track.isEpisode && subscribedShow in prefs.settings.value.autoShows)))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(network).setRequiresStorageNotLow(true).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
                 .build()
@@ -79,7 +107,8 @@ class Downloads(private val context: Context, private val library: Library, priv
         missing
     }
 
-    suspend fun remove(trackId: String) {
+    suspend fun remove(trackId: String) = queueLock.withLock {
+        automaticEpisodes.edit { remove(trackId) }
         WorkManager.getInstance(context).cancelUniqueWork("save:$trackId")
         library.removeDownload(trackId)
     }
@@ -91,17 +120,41 @@ class PinWorker(context: Context, params: WorkerParameters) : CoroutineWorker(co
         val prefs=graph.prefs
         if(prefs.settings.value.offlineMode || prefs.privacy.active) return Result.success()
         return try {
+            val protected=hashSetOf<String>()
             for(id in prefs.settings.value.pinnedLists){
                 val tracks=graph.library.playlistEntries(id).first().map { it.track }
-                if(!prefs.settings.value.offlineMode && id in prefs.settings.value.pinnedLists)
+                tracks.mapTo(protected) { it.id }
+                if(!prefs.settings.value.offlineMode && !prefs.privacy.active && id in prefs.settings.value.pinnedLists)
                     graph.downloads.save(tracks,automatic=true)
             }
+            graph.downloads.cleanEpisodes(protected)
+            var failed=false
+            val store=applicationContext.getSharedPreferences("album-refresh",Context.MODE_PRIVATE)
+            val albums=prefs.settings.value.pinnedAlbums.sorted()
+            val cursor=store.getInt("cursor",0)
+            val batch=rotation(albums,cursor)
+            for(id in batch) {
+                if(prefs.settings.value.offlineMode || prefs.privacy.active) return Result.success()
+                try {
+                    val tracks=graph.catalog.album(id).second
+                    if(id in prefs.settings.value.pinnedAlbums && !prefs.privacy.active)
+                        graph.downloads.save(tracks,automatic=true)
+                } catch(e:CancellationException){throw e}
+                catch(_:Exception){failed=true}
+            }
+            if(albums.isNotEmpty()) store.edit().putInt("cursor",(cursor+batch.size)%albums.size).apply()
             Subscriptions(applicationContext,graph).refresh()
+            if(failed && runAttemptCount<2) return Result.retry()
             Result.success()
         } catch(e:CancellationException){throw e}
         catch(e:Exception){Result.retry()}
     }
 }
+
+internal fun canCleanEpisode(track:Track,settings:Settings,queue:List<Track>) =
+    track.isEpisode && track.id.startsWith("yt:") && track.showId in settings.cleanShows &&
+    track.showId in settings.autoShows && settings.bookmarks[track.id].isNullOrEmpty() &&
+    queue.none { it.id==track.id }
 
 internal fun fitsBudget(used:Long,next:Long,limitGiB:Int) =
     limitGiB<=0 || (next>=0 && used>=0 && next<=limitGiB*1073741824L-used)
@@ -251,7 +304,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 throw PermanentDownloadError("Download budget reached. Adjust it in Storage and privacy.")
             if (target.exists() && !target.delete()) throw IOException("Couldn't replace the saved file")
             if (!part.renameTo(target)) throw IOException("Couldn't save the file")
-            dao.putDownload(DownloadRow(id, "done", 100, target.path, target.length(), System.currentTimeMillis()))
+            val complete=DownloadRow(id, "done", 100, target.path, target.length(), System.currentTimeMillis())
+            dao.putDownload(complete)
+            if(inputData.getBoolean("autoEpisode",false)) graph.downloads.markEpisode(complete)
         }
     }
 

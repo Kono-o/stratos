@@ -36,3 +36,27 @@ internal class ChannelMix(rate: Int, options: ChannelOptions) {
         right = (r + adjust).coerceIn(-1f, 1f) * rightGain
     }
 }
+
+/** Stereo-linked RMS levelling. Measure before the preamp and keep quiet passages at or below unity. */
+internal class Leveler(rate:Int) {
+    private val block=(rate/20).coerceAtLeast(1)
+    private val attack=(1-exp(-1.0/(rate*.12))).toFloat()
+    private val release=(1-exp(-1.0/(rate*3.0))).toFloat()
+    private var energy=0.0
+    private var count=0
+    private var target=1f
+    private var gain=1f
+
+    fun tick(power:Float):Float {
+        energy+=power
+        if(++count==block) {
+            val rms=kotlin.math.sqrt(energy/block)
+            // Freeze on silence so long gaps do not bring back a loud transient.
+            if(rms>.003) target=(.126/rms).toFloat().coerceIn(.125f,1f)
+            energy=0.0
+            count=0
+        }
+        gain+=(target-gain)*(if(target<gain) attack else release)
+        return gain
+    }
+}

@@ -353,10 +353,11 @@ class Library(private val context: Context, private val db: StratosDb, private v
         onChange()
     }
 
-    suspend fun addToPlaylist(id: String, tracks: List<Track>, repeats: Boolean = false): Int {
+    suspend fun addToPlaylist(id: String, tracks: List<Track>, repeats: Boolean = false, privateOnly:Boolean=false): Int {
         var added = 0
         db.withTransaction {
             val row = dao.playlist(id).first() ?: error("Playlist no longer available")
+            check(!privateOnly || !row.isPublic) { "Choose a private playlist" }
             val existing = playlistTracksNow(id)
             val append = additions(existing, tracks, repeats)
             if (append.isEmpty()) return@withTransaction

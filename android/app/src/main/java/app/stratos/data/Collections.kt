@@ -16,6 +16,13 @@ internal enum class ContextMix(val label: String, val tempo: IntRange, val tags:
     EVENING("Evening", 55..95, setOf("acoustic", "jazz", "chill", "soul", "calm")),
 }
 
+internal fun suggestedMix(hour:Int)=when(hour) {
+    in 7..9, in 17..18 -> ContextMix.COMMUTE
+    in 10..16 -> ContextMix.FOCUS
+    in 5..6 -> ContextMix.WORKOUT
+    else -> ContextMix.EVENING
+}
+
 internal fun Track.mixDuration() = durationMs.takeIf { it > 0 } ?: 210_000L
 
 internal fun makeMix(
@@ -24,7 +31,7 @@ internal fun makeMix(
 ): List<Pick> {
     val random = Random(seed)
     val available = pool.filter { (t, _, saved) ->
-        t.id !in hidden && (t.isLocal || t.id.startsWith("yt:")) && (saved || (!offline && !t.isLocal))
+        !t.isEpisode && t.id !in hidden && (t.isLocal || t.id.startsWith("yt:")) && (saved || (!offline && !t.isLocal))
     }.associateBy { it.track.id }
     val groups = mutableMapOf<String, List<String>>()
     for (link in links) {
@@ -57,37 +64,60 @@ internal fun makeMix(
         Block(picks, score / picks.size + random.nextDouble(1.5))
     }.sortedByDescending { it.score }
     var remaining = minutes * 60_000L
-    val result = mutableListOf<Pick>()
+    val selected = mutableListOf<Block>()
     val later = mutableListOf<Block>()
     val seen = mutableSetOf<String>()
+    val skipped = mutableListOf<Block>()
+    fun Block.length()=picks.sumOf { it.track.mixDuration().coerceAtMost(minutes*60_000L+1) }
     fun fit(block: Block) {
-        var left = remaining
-        for (pick in block.picks) {
-            left -= pick.track.mixDuration()
-            if (left < 0) return
-        }
-        remaining = left
-        result.addAll(block.picks)
+        val length=block.length()
+        if(length<=remaining) {
+            remaining-=length
+            selected+=block
+        } else if(skipped.size<64) skipped+=block
     }
     for (block in choices) {
         if (seen.add(block.picks.first().track.artist.trim().lowercase())) fit(block) else later.add(block)
     }
     for (block in later) fit(block)
-    return result
+    // Keep the strongest picks. Try one bounded repair at the tail without splitting links.
+    if(remaining>=30000 && selected.isNotEmpty()) {
+        val budget=remaining+selected.last().length()
+        val lengths=skipped.map { it.length() }
+        var best=remaining
+        var replacement=emptyList<Block>()
+        for(i in skipped.indices) {
+            for(j in i+1 until skipped.size) {
+                val left=budget-lengths[i]-lengths[j]
+                if(left in 0 until best) {
+                    best=left
+                    replacement=listOf(skipped[i],skipped[j])
+                }
+            }
+        }
+        if(replacement.isNotEmpty()) {
+            selected.removeAt(selected.lastIndex)
+            selected.addAll(replacement)
+        }
+    }
+    return selected.flatMap { it.picks }
 }
 
 data class MemorySong(val trackId: String, val at: Long)
 
 internal enum class Memory(val label: String) {
-    FIRST("First listens"), MONTH("This month in past years"), TODAY("On this day"), STREAK("Longest streak")
+    FIRST("First listens"), MONTH("This month in past years"), TODAY("On this day"), STREAK("Longest streak"), QUARTER("This quarter in past years")
 }
 
 internal class MemoryDates(private val today: LocalDate, private val zone: ZoneId) {
+    val quarter = mutableMapOf<String, Long>()
     val month = mutableMapOf<String, Long>()
     val anniversaries = mutableMapOf<String, Long>()
     fun add(row: PlayTime) {
         val date = Instant.ofEpochMilli(row.at).atZone(zone).toLocalDate()
-        if (date.year >= today.year || date.month != today.month) return
+        if(date.year>=today.year) return
+        if((date.monthValue-1)/3==(today.monthValue-1)/3) quarter.merge(row.trackId,row.at,::maxOf)
+        if(date.month!=today.month) return
         month.merge(row.trackId, row.at, ::maxOf)
         if (date.dayOfMonth == today.dayOfMonth) anniversaries.merge(row.trackId, row.at, ::maxOf)
     }
@@ -98,6 +128,7 @@ internal suspend fun Library.memories(stats: ListeningStats, memory: Memory, off
         val zone = ZoneId.systemDefault()
         val dates = when (memory) {
             Memory.FIRST -> stats.totals.mapValues { it.value.firstAt }
+            Memory.QUARTER -> stats.hours.memories.quarter
             Memory.MONTH -> stats.hours.memories.month
             Memory.TODAY -> stats.hours.memories.anniversaries
             Memory.STREAK -> {

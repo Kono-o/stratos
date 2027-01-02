@@ -1,6 +1,12 @@
 package app.stratos.ui
 
 import android.content.Intent
+import app.stratos.data.BandTuning
+import app.stratos.play.EqBands
+import androidx.compose.material3.Slider
+import kotlin.math.log10
+import kotlin.math.pow
+import kotlin.math.roundToInt
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
@@ -114,7 +120,7 @@ fun SettingsScreen(padding: PaddingValues) {
         item("main") {
             Group {
                 SettingRow("Look", "${(Modes.firstOrNull { it.first == s.mode } ?: Modes.first()).second}, ${shade(s.colour).name}", icon = R.drawable.ic_palette) { shell.go(LookRoute) }
-                SettingRow("Sound", if (s.eqOn) "Equaliser on" + (EqPresets.entries.firstOrNull { it.value == s.eq }?.let { ", ${it.key.lowercase()}" } ?: "") else "Equaliser off", icon = R.drawable.ic_tune) { shell.go(SoundRoute) }
+                SettingRow("Sound", if (s.eqOn && s.tuning.isNotEmpty()) "Parametric EQ" else if (s.eqOn) "Equaliser on" + (EqPresets.entries.firstOrNull { it.value == s.eq }?.let { ", ${it.key.lowercase()}" } ?: "") else "Equaliser off", icon = R.drawable.ic_tune) { shell.go(SoundRoute) }
                 SettingRow("YouTube Music", "Music catalogue and lyrics libraries", icon = R.drawable.ic_dns) { shell.go(SourcesRoute) }
                 SettingRow("Storage and privacy", if (s.wifiOnly) "Saves songs over Wi-Fi only" else "Saves songs over any connection", icon = R.drawable.ic_download) { shell.go(StorageRoute) }
             }
@@ -226,6 +232,40 @@ fun SoundScreen(padding: PaddingValues) {
     Page("Sound", padding) {
         title("Sound")
         item("eq") { Panel(Modifier.padding(top = 14.dp)) { EqPanel(Modifier.fillMaxWidth().height(330.dp).padding(14.dp)) } }
+        item("parametric") {
+            Group("Parametric EQ") {
+                var expanded by remember { mutableStateOf(false) }
+                SettingRow(if(expanded) "Close band editor" else "Edit frequency and width",
+                    "Higher Q narrows the band. Presets reset frequency and Q.") { expanded = !expanded }
+                if (expanded) {
+                    var band by remember { mutableStateOf(0) }
+                    Tabs(EqBands.indices.map { "Band ${it+1}" }, band) { band = it }
+                    val base = BandTuning(EqBands[band].toInt(),1.1f)
+                    val current = s.tuning[band] ?: base
+                    fun tune(change:(BandTuning)->BandTuning) {
+                        prefs.update { state ->
+                            val value = change(state.tuning[band] ?: base)
+                            state.copy(eqOn=true,tuning=if(value==base) state.tuning-band else state.tuning+(band to value))
+                        }
+                    }
+                    Column(Modifier.padding(horizontal=Gutter)) {
+                        Text("Frequency · ${current.hz} Hz",style=Type.Body)
+                        Slider(log10(current.hz.toFloat()), { x -> tune { it.copy(hz=10f.pow(x).roundToInt().coerceIn(20,20000)) } },
+                            valueRange=log10(20f)..log10(20000f))
+                        Text("Q · %.1f".format(current.q),style=Type.Body)
+                        Slider(current.q, { x -> tune { it.copy(q=(x*10).roundToInt()/10f) } },valueRange=.2f..10f)
+                        val gain=s.eq[band]
+                        Text("Gain · %+.1f dB".format(gain),style=Type.Body)
+                        Slider(gain, { x -> prefs.update { state -> state.copy(eqOn=true,eq=state.eq.mapIndexed { i,g ->
+                            if(i==band) (x*2).roundToInt()/2f else g
+                        }) } },valueRange=-12f..12f)
+                    }
+                    SettingRow("Reset band ${band+1}", "Restore ${base.hz} Hz, Q 1.1 and 0 dB") {
+                        prefs.update { state -> state.copy(tuning=state.tuning-band,eq=state.eq.mapIndexed { i,g -> if(i==band) 0f else g }) }
+                    }
+                }
+            }
+        }
         item("profiles") {
             Group("Sound profiles") {
                 val names=listOf("Headphones","Speakers","Car")
@@ -257,6 +297,9 @@ fun SoundScreen(padding: PaddingValues) {
                     prefs.update { it.copy(crossfade=seconds[i]) }
                 }
                 Text("Keeps albums, linked pairs and spoken episodes intact.",Modifier.padding(Gutter),style=Type.Small,color=Ink.Soft)
+                SettingRow("Adaptive volume","Reduce sustained loud passages without boosting quiet recordings. Uses average signal level.",s.levelAudio) {
+                    prefs.update { it.copy(levelAudio=!it.levelAudio) }
+                }
                 Text("Preamp · ${s.preampDb} dB", Modifier.padding(Gutter), style = Type.Body)
                 val gains = listOf(-12, -9, -6, -3, 0)
                 Tabs(gains.map { "$it dB" }, gains.indexOf(s.preampDb).coerceAtLeast(0)) { i ->
@@ -277,7 +320,7 @@ fun SoundScreen(padding: PaddingValues) {
                     }
                 }
                 SettingRow("Reset output", "Restore stereo, centered balance and 0 dB preamp. Keep the equaliser.") {
-                    prefs.update { it.copy(preampDb = 0, mono = false, balance = 0, crossfeed = 0) }
+                    prefs.update { it.copy(levelAudio=false, preampDb = 0, mono = false, balance = 0, crossfeed = 0) }
                 }
             }
         }
@@ -395,7 +438,7 @@ fun StorageScreen(padding: PaddingValues) {
     }
     val close = { ask = Ask.None }
     when (ask) {
-        Ask.History -> Confirm("Clear listening history?", "This also resets your listening time and podcast progress.", "Clear", close) { shell.act("History cleared") { shell.library.clearHistory() } }
+        Ask.History -> Confirm("Clear listening history?", "This resets your listening time and podcast progress and turns off playback sync. Delete any account backup separately.", "Clear", close) { shell.act("History cleared") { shell.cloud.playbackBackup("Disable"); shell.library.clearHistory() } }
         Ask.Pictures -> Confirm("Clear stored pictures?", "Covers will need a connection to show again, including for offline songs.", "Clear", close) { shell.act("Pictures cleared") { withContext(Dispatchers.IO) { SingletonImageLoader.get(context).diskCache?.clear() }; pictures = 0 } }
         else -> Unit
     }
@@ -423,19 +466,26 @@ fun AccountScreen(padding: PaddingValues) {
                     SettingRow("Sync now", if (syncing) "Syncing" else "Your library syncs by itself as you change it") { shell.act("Your library is up to date") { shell.cloud.sync() } }
                     var operation by remember { mutableStateOf<String?>(null) }
                     SettingRow("Your profile") { shell.go(ProfileRoute) }
+                    val enabled=shell.graph.prefs.autoPlayback.watch(shell.graph.prefs.autoPlayback.value)
+                    SettingRow("Sync playback","Merge linked songs, collection options and podcast progress with your account during library sync.",enabled) {
+                        if(enabled) shell.act("Playback sync off"){shell.cloud.playbackBackup("Disable")}
+                        else operation="Enable"
+                    }
                     SettingRow("Save playback backup","Linked songs, collection options and recent podcast progress"){operation="Save"}
                     SettingRow("Restore playback backup","Merge with this phone, keeping local options and newer progress"){operation="Restore"}
                     SettingRow("Delete playback backup"){operation="Delete"}
                     operation?.let { task ->
                         val detail=when(task){
+                            "Enable" -> "Merge this phone’s song links, options and up to 500 podcast positions and bookmarks with your account. Future changes sync automatically. This phone’s options win conflicts."
                             "Save" -> "Replace your private account backup with settings, YouTube song groups and up to 500 podcast positions and bookmarks on this phone."
                             "Restore" -> "Add missing settings and merge podcast progress from this account into this phone."
                             else -> "Remove the account copy. Music and progress on this device stay here."
                         }
-                        Confirm("$task playback backup?",detail,task,{operation=null}) {
+                        Confirm(if(task=="Enable") "Enable playback sync?" else "$task playback backup?",detail,task,{operation=null}) {
                             shell.act("Backup updated"){shell.cloud.playbackBackup(task)}
                         }
                     }
+                    androidx.compose.runtime.key(session.token) { DeviceSessions() }
                     SettingRow("Blocked people") { ask = Ask.Blocked }
                 }
                 Group {
@@ -473,5 +523,41 @@ private fun Blocked(onClose: () -> Unit) {
         if (load is Load.Failed) Notice("Couldn't load this", load.message)
         if (people?.isEmpty() == true) Text("You haven't blocked anyone.", Modifier.padding(Gutter), Ink.Soft, style = Type.Body)
         people?.forEach { p -> SettingRow(p.name, "@${p.handle}. Tap to unblock.") { shell.act("Unblocked") { shell.cloud.block(p.handle, false); shell.reload("blocked") } } }
+    }
+}
+
+@Composable
+private fun DeviceSessions() {
+    val shell=LocalShell.current
+    var devices by remember { mutableStateOf<List<app.stratos.cloud.DeviceSession>?>(null) }
+    var revoke by remember { mutableStateOf<app.stratos.cloud.DeviceSession?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    fun refresh() {
+        if(loading) return
+        loading=true
+        shell.act { try { devices=shell.cloud.devices() } finally { loading=false } }
+    }
+    SettingRow("Signed-in devices",if(loading) "Checking…" else "Review sign-ins and revoke access on another device") {
+        if(devices==null) refresh() else devices=null
+    }
+    devices?.let { rows ->
+        val format=java.text.DateFormat.getDateTimeInstance()
+        rows.forEach { device ->
+            val stamp=format.format(java.util.Date(device.started))
+            SettingRow(if(device.current) "This device" else "Sign out · $stamp",
+                device.agent.ifBlank { "Stratos" } + if(device.current) " · $stamp" else "") {
+                if(!device.current) revoke=device
+            }
+        }
+        SettingRow("Refresh devices"){refresh()}
+    }
+    revoke?.let { device ->
+        Confirm("Sign out this device?","This ends the sign-in from ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(device.started))}. Files saved on that device will remain.","Sign out",{revoke=null}) {
+            revoke=null
+            shell.act("Device signed out") {
+                shell.cloud.revokeDevice(device)
+                devices=devices?.filterNot { it.id==device.id }
+            }
+        }
     }
 }

@@ -53,6 +53,7 @@ data class Person(
 )
 
 @Serializable data class MusicRef(val kind: String, val id: String, val title: String, val artist: String? = null)
+@Serializable data class DeviceSession(val id:String,val current:Boolean,val agent:String,val started:Long)
 @Serializable data class Conversation(val handle: String, val name: String, val body: String, val attached: Boolean, val unread: Int)
 @Serializable data class DirectMessage(
     val id: String, val mine: Boolean, val body: String, val at: Long, val seen: Boolean,
@@ -157,7 +158,10 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
     suspend fun feed(): List<SharedList> = call("GET", "/feed").read()
     suspend fun sharedList(id: String): SharedList = call("GET", "/playlists/$id").read()
 
-    suspend fun playbackBackup(action:String) = syncLock.withLock {
+    suspend fun playbackBackup(action:String) = syncLock.withLock { playbackLocked(action) }
+
+    private suspend fun playbackLocked(action:String) {
+        if(action=="Disable") { prefs.playbackBase=null; return }
         val token=session.value?.token ?: error("Sign in first")
         val epoch=library().historyEpoch
         val dao=db.dao()
@@ -166,21 +170,51 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
         fun valid()=check(session.value?.token==token && prefs.privacy.canRecord(generation) && library().historyEpoch==epoch) { "Session or listening history changed" }
         valid()
         val path="/playback-backup"
-        when(action) {
-            "Save" -> {
+        val automatic=action=="Enable" || action=="Auto"
+        if(action=="Auto" && !prefs.autoPlayback.value) return
+        suspend fun snapshot():PlaybackBackup {
                 val progress=dao.episodeBackup()
                 val tracks=progress.map { it.trackId }.chunked(200).flatMap { dao.trackRows(it) }.associateBy { it.id }
                 val episodes=progress.mapNotNull { row ->
                     val t=tracks[row.trackId]?.let { app.stratos.data.decodeTrack(it.json) } ?: return@mapNotNull null
                     EpisodeBackup(t.id,row.positionMs,row.durationMs,row.updatedAt,row.finished,t.title.take(400),t.artist.take(400),local.bookmarks[t.id].orEmpty())
                 }
-                val backup=PlaybackBackup(1,local.songGroups.filter { group -> group.all { it.startsWith("yt:") } },
+                return PlaybackBackup(1,local.songGroups.filter { group -> group.all { it.startsWith("yt:") } },
                     local.collections.filterKeys { !it.contains("local:") },episodes)
+        }
+        when(action) {
+            "Save" -> {
+                val backup=snapshot()
                 valid()
                 call("PUT",path,AppJson.encodeToJsonElement(backup))
+                valid()
+                if(prefs.autoPlayback.value) prefs.playbackBase=backup
             }
-            "Restore" -> {
-                val backup=call("GET",path).read<PlaybackBackup>()
+            "Enable","Auto","Restore" -> {
+                val response=try { call("GET",path) } catch(e:HttpError) {
+                    if(e.code!=404 || !automatic) throw e
+                    if(action=="Auto") {
+                        valid()
+                        prefs.playbackBase=null
+                        return
+                    }
+                    null
+                }
+                val remote=response?.read<PlaybackBackup>()
+                require(remote==null || remote.version==1)
+                val backup=if(automatic) {
+                    val here=snapshot()
+                    val merged=if(remote==null) here else reconcilePlayback(prefs.playbackBase,here,remote)
+                    valid()
+                    if(merged!=remote) {
+                        val expected=if(response==null) "create" else response["revision"].text ?: "legacy"
+                        call("POST",path,buildJsonObject {
+                            put("expected",expected)
+                            put("data",AppJson.encodeToJsonElement(merged))
+                        })
+                    }
+                    merged
+                } else requireNotNull(remote)
                 require(backup.version==1)
                 db.withTransaction {
                     valid()
@@ -193,15 +227,39 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
                     valid()
                 }
                 valid()
+                if(automatic) {
+                    prefs.update { current ->
+                        val localOnly=current.songGroups.filter { g -> g.any { !it.startsWith("yt:") } }
+                        val marks=backup.episodes.filter { current.bookmarks[it.trackId]==local.bookmarks[it.trackId] }
+                            .associate { it.trackId to it.marks }
+                        current.copy(
+                            songGroups=if(current.songGroups!=local.songGroups) current.songGroups else mergeGroups(localOnly,backup.groups),
+                            collections=if(current.collections!=local.collections) current.collections else
+                                current.collections.filterKeys { it.contains("local:") }+backup.collections,
+                            bookmarks=(current.bookmarks+marks).filterValues { it.isNotEmpty() })
+                    }
+                    valid()
+                    prefs.playbackBase=backup
+                    return
+                }
                 prefs.update { current -> current.copy(songGroups=mergeGroups(current.songGroups,backup.groups),
                     collections=backup.collections+current.collections,
                     bookmarks=current.bookmarks+backup.episodes.associate { e -> e.trackId to
                         (current.bookmarks[e.trackId].orEmpty()+e.marks).distinct().take(30).sorted() }) }
             }
-            "Delete" -> call("DELETE",path)
+            "Delete" -> {
+                call("DELETE",path)
+                valid()
+                prefs.playbackBase=null
+            }
             else -> error("Unknown backup action")
         }
-        Unit
+    }
+
+    suspend fun devices():List<DeviceSession> = call("GET","/devices").read()
+    suspend fun revokeDevice(device:DeviceSession) {
+        require(!device.current && device.id.matches(Regex("[A-Za-z0-9_-]+")))
+        call("DELETE","/devices/${device.id}")
     }
 
     suspend fun rooms(): List<Room> = call("GET","/rooms").read()
@@ -243,11 +301,20 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
     private val syncingState = MutableStateFlow(false)
     val syncing: StateFlow<Boolean> = syncingState
 
-    fun requestSync(delayMs: Long = 2500) {
+    @Synchronized fun requestSync(delayMs: Long = 2500) {
         if (!available || session.value == null || prefs.settings.value.offlineMode) return
         pending?.cancel()
         // Changes stay marked as unsent, so a failed attempt is picked up by the next one.
-        pending = scope.launch { delay(delayMs); runCatching { sync() } }
+        pending = scope.launch(start=kotlinx.coroutines.CoroutineStart.LAZY) {
+            delay(delayMs)
+            // Debounce only the scheduled delay. Do not cancel an in-flight database merge.
+            synchronized(this@Cloud) {
+                if(pending!==coroutineContext[Job]) return@launch
+                pending=null
+            }
+            runCatching { sync() }
+        }
+        pending?.start()
     }
 
     suspend fun sync() = syncLock.withLock {
@@ -318,6 +385,13 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
                 keep.filter { it.removed }.forEach { dao.dropSaved(it.kind, it.itemId) }
                 dao.putSaved(keep.filter { !it.removed }.map { SavedRow(it.kind, it.itemId, it.data.toString(), it.at, dirty = false) })
                 library().remember(keep.filter { it.kind == "track" && !it.removed }.mapNotNull { runCatching { it.data.read<Track>() }.getOrNull() }.filter { !it.isLocal })
+            }
+            if(session.value?.token==token && prefs.autoPlayback.value && !prefs.privacy.active) {
+                try { playbackLocked("Auto") }
+                catch(e:HttpError) {
+                    if(e.code!=409 || session.value?.token!=token || prefs.privacy.active) throw e
+                    playbackLocked("Auto")
+                }
             }
         } finally {
             syncingState.value = false

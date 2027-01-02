@@ -95,7 +95,7 @@ private fun OpenCase(art: String?, playing: Boolean, token: String?) = BoxWithCo
 
 /** The same row of controls on every album and playlist: keep on the left, play on the right. */
 @Composable
-private fun Controls(tracks: List<Track>, collection: String? = null, left: @Composable RowScope.() -> Unit) {
+private fun Controls(tracks: List<Track>, collection: String? = null, offline:Boolean=false, left: @Composable RowScope.() -> Unit) {
     val shell = LocalShell.current
     val now = shell.player.now.watch(shell.player.now.value)
     if (collection != null) {
@@ -110,9 +110,9 @@ private fun Controls(tracks: List<Track>, collection: String? = null, left: @Com
     Row(Modifier.fillMaxWidth().padding(start = Gutter - 2.dp, end = Gutter - 2.dp, top = 16.dp, bottom = 14.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         left()
         Spacer(Modifier.weight(1f))
-        IconKey(R.drawable.ic_shuffle, "Shuffle", size = 54.dp, enabled = tracks.isNotEmpty()) { shell.player.play(tracks, shuffle = true, collectionId = collection) }
+        IconKey(R.drawable.ic_shuffle, "Shuffle", size = 54.dp, enabled = tracks.isNotEmpty()) { shell.player.play(tracks, shuffle = true, offline=offline, collectionId = collection) }
         val playing = here && now.playing
-        IconKey(if (playing) R.drawable.ic_pause else R.drawable.ic_play_arrow, if (playing) "Pause" else "Play all", Modifier.size(80.dp, 54.dp), glyph = 28.dp, finish = Finish.Bright, enabled = tracks.isNotEmpty()) { if (playing) shell.player.toggle() else shell.player.play(tracks, collectionId = collection, playAll = true) }
+        IconKey(if (playing) R.drawable.ic_pause else R.drawable.ic_play_arrow, if (playing) "Pause" else "Play all", Modifier.size(80.dp, 54.dp), glyph = 28.dp, finish = Finish.Bright, enabled = tracks.isNotEmpty()) { if (playing) shell.player.toggle() else shell.player.play(tracks, offline=offline, collectionId = collection, playAll = true) }
     }
 }
 
@@ -133,11 +133,22 @@ internal fun summary(tracks: List<Track>): String {
 fun AlbumScreen(id: String, padding: PaddingValues) {
     val shell = LocalShell.current
     val key = "album:$id"
-    val load = load(key) { shell.catalog.album(id) }
-    val tracks = load.value?.second.orEmpty()
-    val album = load.value?.first ?: shell.peek?.takeIf { it.id == id }
-    val saved = shell.library.keep("albums") { shell.library.albums }.watch(null).orEmpty().any { it.id == id }
+    val prefs=shell.graph.prefs
+    val settings=prefs.settings.watch(prefs.settings.value)
+    val savedAlbum=shell.library.keep("albums") { shell.library.albums }.watch(null).orEmpty().find { it.id==id }
+    val saved=savedAlbum!=null
     val states = shell.library.keep("downloads") { shell.library.downloads }.watch(null).orEmpty().associateBy { it.trackId }
+    val online=if(settings.offlineMode) null else load(key) { shell.catalog.album(id) }
+    val fallback=if(online==null || online is Load.Failed) {
+        val downloads=shell.library.keep("downloaded tracks"){shell.library.downloadedTracks}.watch(null).orEmpty()
+        val copies=app.stratos.data.offlineAlbum(id,downloads,states)
+        copies.firstOrNull()?.let { t ->
+            Load.Ready((savedAlbum ?: app.stratos.data.Album(id,t.album ?: "Album",t.albumArtist ?: t.artist,art=t.art)) to copies)
+        }
+    } else null
+    val load=fallback ?: online ?: Load.Failed("No offline copies. Connect to load this album.")
+    val tracks = load.value?.second.orEmpty()
+    val album = load.value?.first ?: savedAlbum ?: shell.peek?.takeIf { it.id == id }
     val now = shell.player.now.watch(shell.player.now.value)
 
     Page(album?.title.orEmpty(), padding) {
@@ -149,7 +160,16 @@ fun AlbumScreen(id: String, padding: PaddingValues) {
             if (shell.cloud.session.watch(null) != null) SettingRow(if (album.isPlaylist) "Send playlist" else "Send album") {
                 shell.sheet = Sheet.Send(app.stratos.cloud.MusicRef("album", album.id, album.title))
             }
-            Controls(tracks, "album:$id") {
+            if(fallback!=null) Text("Showing saved tracks only",Modifier.padding(Gutter),style=Type.Small)
+            val pinned=id in settings.pinnedAlbums
+            if(id.startsWith("yt:MPREb_") && (pinned || tracks.isNotEmpty())) {
+                SettingRow("Keep album offline","Check for missing downloads periodically. Turning off keeps saved songs.",pinned) {
+                    prefs.update { it.copy(pinnedAlbums=if(pinned) it.pinnedAlbums-id else it.pinnedAlbums+id) }
+                    shell.graph.downloads.schedulePins()
+                    if(!pinned && fallback==null) shell.act { shell.graph.downloads.save(tracks,true) }
+                }
+            }
+            Controls(tracks, "album:$id", offline=fallback!=null) {
                 IconKey(if (saved) R.drawable.ic_favorite_fill else R.drawable.ic_favorite, if (saved) "Remove from library" else "Add to library", lamp = saved, size = 54.dp) {
                     shell.act(if (saved) "Removed from your library" else "Added to your library") { shell.library.setSaved(album, !saved) }
                 }
@@ -165,7 +185,7 @@ fun AlbumScreen(id: String, padding: PaddingValues) {
             TrackRow(
                 t, number = i + 1, showArt = album.isPlaylist, playing = now.track?.id == t.id, saved = states[t.id]?.state == "done",
                 detail = if (own && !album.isPlaylist) album.artist else null, onMore = { shell.sheet = Sheet.TrackMenu(t) },
-            ) { shell.player.play(tracks, i, collectionId = "album:$id") }
+            ) { shell.player.play(tracks, i, offline=fallback!=null, collectionId = "album:$id") }
         }
         item("credit") { Text(listOfNotNull("From ${sourceLabel(id)}", (album.licence ?: tracks.firstOrNull()?.licence)?.let(::licenceName)).joinToString(", "), Modifier.padding(Gutter), Ink.Faint, style = Type.Small) }
     }

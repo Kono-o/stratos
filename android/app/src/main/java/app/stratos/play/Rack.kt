@@ -5,6 +5,7 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import app.stratos.data.BandTuning
 import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.abs
@@ -28,18 +29,20 @@ val EqPresets = linkedMapOf(
 )
 
 /** A chain of peaking filters (RBJ cookbook), one set of memory per channel. */
-class Equaliser(rate: Int, private val channels: Int, gains: List<Float>) {
-    private val active = EqBands.indices.filter { abs(gains.getOrElse(it) { 0f }) > .05f && EqBands[it] < rate * .47f }
+class Equaliser(rate: Int, private val channels: Int, gains: List<Float>, tuning: Map<Int,BandTuning> = emptyMap()) {
+    private val centres = EqBands.mapIndexed { i, hz -> tuning[i]?.hz?.coerceIn(20,20000)?.toFloat() ?: hz }
+    private val active = EqBands.indices.filter { abs(gains.getOrElse(it) { 0f }) > .05f && centres[it] < rate * .47f }
     private val k = FloatArray(active.size * 5)
     private val memory = FloatArray(active.size * channels * 2)
     /** Boosting a band eats headroom, so the whole signal steps back by half the largest boost. */
-    private val trim = 10f.pow(-(gains.maxOrNull() ?: 0f).coerceAtLeast(0f) / 40f)
+    private val trim = 10f.pow(-(active.maxOfOrNull { gains[it] } ?: 0f).coerceAtLeast(0f) / 40f)
 
     init {
         active.forEachIndexed { n, band ->
             val a = 10.0.pow(gains[band] / 40.0)
-            val w = 2 * PI * EqBands[band] / rate
-            val alpha = sin(w) / (2 * 1.1)
+            val w = 2 * PI * centres[band] / rate
+            val q = tuning[band]?.q?.takeIf { it.isFinite() }?.coerceIn(.2f,10f) ?: 1.1f
+            val alpha = sin(w) / (2 * q)
             val a0 = 1 + alpha / a
             k[n * 5] = ((1 + alpha * a) / a0).toFloat()
             k[n * 5 + 1] = (-2 * cos(w) / a0).toFloat()
@@ -191,17 +194,21 @@ class Analyser(private val rate: Int) {
 /** Sits between the decoder and the speaker: equalises the sound and shows it to the visuals. */
 @OptIn(UnstableApi::class)
 class Rack(private val analyse:Boolean=true) : BaseAudioProcessor() {
-    @Volatile private var gains: List<Float>? = null
-    private var applied: List<Float>? = null
+    private data class Curve(val gains:List<Float>,val tuning:Map<Int,BandTuning>)
+    @Volatile private var curve: Curve? = null
+    private var applied: Curve? = null
     private var eq: Equaliser? = null
     private var analyser: Analyser? = null
 
     @Volatile private var options: ChannelOptions? = null
     private var activeOptions: ChannelOptions? = null
     private var mixer: ChannelMix? = null
+    @Volatile private var levelAudio=false
+    private var leveler:Leveler?=null
 
     internal fun set(settings: app.stratos.data.Settings) {
-        gains = settings.eq.takeIf { settings.eqOn && it.any { g -> abs(g) > .05f } }
+        levelAudio=settings.levelAudio
+        curve = if (settings.eqOn && settings.eq.any { abs(it) > .05f }) Curve(settings.eq,settings.tuning) else null
         options = ChannelOptions(settings.preampDb, settings.balance, settings.mono, settings.crossfeed)
             .takeUnless { it == ChannelOptions() }
     }
@@ -213,20 +220,36 @@ class Rack(private val analyse:Boolean=true) : BaseAudioProcessor() {
 
     override fun queueInput(input: ByteBuffer) {
         val format = inputAudioFormat
-        if (applied !== gains) { applied = gains; eq = applied?.let { Equaliser(format.sampleRate, format.channelCount, it) } }
+        val next = curve
+        if (applied != next) {
+            applied = next
+            eq = next?.let { Equaliser(format.sampleRate, format.channelCount, it.gains, it.tuning) }
+        }
         val requested = options
         if (activeOptions != requested) {
             activeOptions = requested
             mixer = requested?.let { ChannelMix(format.sampleRate, it) }
         }
+        if(!levelAudio) leveler=null
+        else if(leveler==null) leveler=Leveler(format.sampleRate)
+        val level=leveler
         val mixChannels = mixer
         val scope = if(analyse) analyser ?: Analyser(format.sampleRate).also { analyser = it } else null
         val filter = eq
         val out = replaceOutputBuffer(input.remaining())
         val channels = format.channelCount
         while (input.remaining() >= channels * 2) {
+            var attenuation=1f
+            if(level!=null) {
+                var energy=0f
+                for(c in 0 until channels) {
+                    val sample=input.getShort(input.position()+c*2)/32768f
+                    energy+=sample*sample
+                }
+                attenuation=level.tick(energy/channels)
+            }
             if (channels == 2 && mixChannels != null) {
-                mixChannels.process(input.short / 32768f, input.short / 32768f)
+                mixChannels.process(input.short / 32768f * attenuation, input.short / 32768f * attenuation)
                 val l = filter?.process(mixChannels.left, 0) ?: mixChannels.left
                 val r = filter?.process(mixChannels.right, 1) ?: mixChannels.right
                 out.putShort((l * 32768f).toInt().coerceIn(-32768, 32767).toShort())
@@ -237,9 +260,9 @@ class Rack(private val analyse:Boolean=true) : BaseAudioProcessor() {
             var mix = 0f
             for (c in 0 until channels) {
                 val raw = input.short
-                val sample = raw / 32768f * (mixChannels?.gain ?: 1f)
+                val sample = raw / 32768f * attenuation * (mixChannels?.gain ?: 1f)
                 val x = filter?.process(sample, c) ?: sample
-                out.putShort(if (filter == null && mixChannels == null) raw else (x * 32767f).toInt().coerceIn(-32768, 32767).toShort())
+                out.putShort(if (filter == null && mixChannels == null && level==null) raw else (x * 32768f).toInt().coerceIn(-32768, 32767).toShort())
                 mix += x
             }
             scope?.add(mix / channels)
@@ -249,5 +272,5 @@ class Rack(private val analyse:Boolean=true) : BaseAudioProcessor() {
 
     override fun onFlush() = clear()
     override fun onReset() = clear()
-    private fun clear() { activeOptions = null; mixer = null; applied = null; eq = null; analyser = null; if(analyse) Scope.flush() }
+    private fun clear() { leveler=null; activeOptions = null; mixer = null; applied = null; eq = null; analyser = null; if(analyse) Scope.flush() }
 }

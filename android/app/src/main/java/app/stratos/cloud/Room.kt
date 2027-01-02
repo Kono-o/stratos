@@ -23,6 +23,8 @@ data class Room(
     val tracks:List<SharedSong> = emptyList(), val playing:Boolean=false, val current:String="",
     val position:Long=0, val votes:Map<String,Int> = emptyMap(), val undo:Boolean=false,
     val members:List<RoomMember> = emptyList(),
+    val hostOffer:String?=null,val canAcceptHost:Boolean=false,
+    val scores:List<Int> = emptyList(), val sharedArtists:List<String> = emptyList(),
     val compatibility:Int = -1, val history:List<String> = emptyList()
 ) {
     val live get() = kind=="party" || kind=="device"

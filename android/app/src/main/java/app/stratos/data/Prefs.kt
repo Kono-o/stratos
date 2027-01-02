@@ -18,8 +18,11 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class Settings(
     val shows:Map<String,String> = emptyMap(),
+    val cleanShows:Set<String> = emptySet(),
     val autoShows:Set<String> = emptySet(),
+    val releasePlaylist:String? = null,
     val releaseAlerts:Boolean = false,
+    val pinnedAlbums: Set<String> = emptySet(),
     val pinnedLists: Set<String> = emptySet(),
     val downloadLimitGiB: Int = 0,
     val wifiOnly: Boolean = true,
@@ -52,6 +55,7 @@ data class Settings(
     val skipSilence: Boolean = false,
     /** Which visual the player's screen shows. */
     val visual: Int = 0,
+    val levelAudio:Boolean=false,
     val preampDb: Int = 0,
     val balance: Int = 0,
     val mono: Boolean = false,
@@ -59,6 +63,7 @@ data class Settings(
     val latinLyrics: Boolean = false,
     val artistSpacing: Int = 1,
     val soundProfiles: Map<String, SoundProfile> = emptyMap(),
+    val tuning: Map<Int, BandTuning> = emptyMap(),
     val eqOn: Boolean = false,
     val eq: List<Float> = List(10) { 0f },
 )
@@ -78,9 +83,19 @@ class Prefs(context: Context) {
         store.edit { putString("settings", AppJson.encodeToString(state.value)) }
     }
 
+    private val autoState = MutableStateFlow(store.contains("playbackBase"))
+    val autoPlayback: StateFlow<Boolean> = autoState
+    internal var playbackBase: app.stratos.cloud.PlaybackBackup?
+        get() = read("playbackBase")
+        set(value) {
+            store.edit { if(value==null) remove("playbackBase") else putString("playbackBase",AppJson.encodeToString(value)) }
+            autoState.value=value!=null
+        }
+
     private val sessionState = MutableStateFlow(read<Session>("session"))
     val session: StateFlow<Session?> = sessionState
     fun setSession(value: Session?) {
+        if(value==null) { playbackBase=null; update { it.copy(releasePlaylist=null) } }
         sessionState.value = value
         store.edit { if (value == null) remove("session") else putString("session", AppJson.encodeToString(value)) }
     }
@@ -105,9 +120,12 @@ class Prefs(context: Context) {
 }
 
 @Serializable
-data class SoundProfile(val eq:List<Float>,val enabled:Boolean,val gain:Int,val balance:Int,val mono:Boolean,val crossfeed:Int) {
-    fun applyTo(s:Settings)=s.copy(eq=eq,eqOn=enabled,preampDb=gain,balance=balance,mono=mono,crossfeed=crossfeed)
+data class BandTuning(val hz: Int, val q: Float)
+
+@Serializable
+data class SoundProfile(val eq:List<Float>,val enabled:Boolean,val gain:Int,val balance:Int,val mono:Boolean,val crossfeed:Int,val tuning:Map<Int,BandTuning> = emptyMap(), val levelAudio:Boolean=false) {
+    fun applyTo(s:Settings)=s.copy(levelAudio=levelAudio,tuning=tuning,eq=eq,eqOn=enabled,preampDb=gain,balance=balance,mono=mono,crossfeed=crossfeed)
     companion object {
-        fun capture(s:Settings)=SoundProfile(s.eq,s.eqOn,s.preampDb,s.balance,s.mono,s.crossfeed)
+        fun capture(s:Settings)=SoundProfile(s.eq,s.eqOn,s.preampDb,s.balance,s.mono,s.crossfeed,s.tuning,s.levelAudio)
     }
 }

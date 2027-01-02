@@ -54,4 +54,12 @@ class CollectionsTest {
         for (day in listOf("08", "01", "07", "02")) hours.add(PlayTime(1, midnight("2026-03-$day"), 10000))
         assertEquals(midnight("2026-03-07") to midnight("2026-03-09"), hours.bestRun())
     }
+
+    @Test fun fittingCanTradeOneLongSongForTwoWithoutIncludingPodcasts() {
+        val songs=listOf(first.copy(durationMs=240000),second.copy(durationMs=150000),
+            second.copy(id="yt:3",durationMs=150000),first.copy(id="yt:pod",releaseType="Podcast episode",durationMs=60000))
+        val picks=makeMix(songs.map { RuleSong(it,false,true) },stats,ContextMix.EVENING,5,false,emptySet(),emptyList(),5)
+        assertEquals(setOf("yt:2","yt:3"),picks.map { it.track.id }.toSet())
+        assertEquals(300000L,picks.sumOf { it.track.durationMs })
+    }
 }

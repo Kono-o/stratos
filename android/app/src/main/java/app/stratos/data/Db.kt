@@ -207,9 +207,18 @@ interface StratosDao {
     @Query("SELECT details FROM listens WHERE startedAt BETWEEN :start AND :now ORDER BY startedAt DESC LIMIT 1001")
     suspend fun latestDetails(start: Long, now: Long): List<String>
 
+    @Query("SELECT * FROM listens WHERE startedAt BETWEEN :start AND :now ORDER BY startedAt DESC, id DESC LIMIT 500")
+    suspend fun timeline(start:Long,now:Long):List<ListenRow>
+
     @Upsert suspend fun saveListen(row: ListenRow)
     @Query("DELETE FROM listens") suspend fun clearDetails()
     @Query("DELETE FROM plays") suspend fun clearPlays()
+
+    @Query("""SELECT d.* FROM downloads d JOIN episodes e ON d.trackId=e.trackId
+        WHERE d.state='done' AND d.trackId LIKE 'yt:%' AND e.finished=1 AND e.updatedAt<=:cutoff AND d.at<=:cutoff
+        AND NOT EXISTS (SELECT 1 FROM saved WHERE kind='track' AND itemId=d.trackId AND removed=0)
+        AND NOT EXISTS (SELECT 1 FROM playlist_items WHERE trackId=d.trackId)""")
+    suspend fun finishedDownloads(cutoff:Long):List<DownloadRow>
 
     @Query("SELECT * FROM downloads ORDER BY at DESC") fun downloads(): Flow<List<DownloadRow>>
     @Query("SELECT * FROM downloads WHERE trackId = :id") suspend fun download(id: String): DownloadRow?

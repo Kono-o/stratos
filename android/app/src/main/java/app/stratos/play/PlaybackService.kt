@@ -287,7 +287,10 @@ class PlaybackService : MediaLibraryService() {
             val progress = app.stratos.data.EpisodeProgress.capture(l.trackId, l.last, l.duration, end, System.currentTimeMillis())
             graph.scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                 l.lock.withLock {
-                    try { graph.library.saveEpisode(l.epoch, progress) }
+                    try {
+                        graph.library.saveEpisode(l.epoch, progress)
+                        if(end!=null && graph.prefs.autoPlayback.value) graph.cloud.requestSync()
+                    }
                     catch (e: android.database.sqlite.SQLiteException) { android.util.Log.w("Stratos", "Episode progress write failed", e) }
                 }
             }

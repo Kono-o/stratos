@@ -1,6 +1,7 @@
 package app.stratos
 
 import app.stratos.data.Track
+import app.stratos.play.Leveler
 import app.stratos.play.ChannelMix
 import app.stratos.play.ChannelOptions
 import app.stratos.play.QueueOrder
@@ -46,6 +47,19 @@ class ChannelMixTest {
                 val span = minOf(artists, gap + 1)
                 order.windowed(span).forEach { group -> assertEquals(span, group.map { tracks[it].artist }.distinct().size) }
             }
+        }
+    }
+
+    @Test fun levelingUsesSampleRateAndFreezesDuringSilence() {
+        for(rate in listOf(16000,44100,48000)) {
+            val level=Leveler(rate)
+            repeat(rate) { assertEquals(1f,level.tick(.001f),0f) }
+            repeat(rate) { level.tick(.25f) }
+            assertEquals(.252f,level.tick(0f),.002f)
+            repeat(2*rate) { level.tick(0f) }
+            assertEquals(.252f,level.tick(0f),.002f)
+            repeat(rate) { level.tick(.001f) }
+            assertTrue(level.tick(.001f) in .4f.. .6f)
         }
     }
 }

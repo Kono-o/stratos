@@ -26,3 +26,7 @@ fun offlineSongs(
 fun DownloadRow.usableFile(): java.io.File? = path?.let { java.io.File(it) }?.takeIf {
     it.isFile && it.canRead() && it.length().let { size -> size > 0L && (bytes <= 0L || bytes == size) }
 }
+
+internal fun offlineAlbum(id:String, tracks:List<Track>, states:Map<String,DownloadRow>):List<Track> =
+    tracks.filter { it.albumId==id && states[it.id]?.state=="done" }
+        .sortedBy { it.albumSlot?.position ?: it.trackNumber ?: Int.MAX_VALUE }

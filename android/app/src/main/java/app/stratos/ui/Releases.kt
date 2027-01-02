@@ -10,7 +10,10 @@ fun ReleasesScreen(padding:PaddingValues) {
     val shell=LocalShell.current
     val artists=shell.library.keep("artists") { shell.library.artists }.watch(null).orEmpty().filter { it.id.startsWith("yt:") }
     val prefs=shell.graph.prefs
-    val offline=prefs.settings.watch(prefs.settings.value).offlineMode
+    val settings=prefs.settings.watch(prefs.settings.value)
+    val offline=settings.offlineMode
+    val available=shell.library.keep("playlists"){shell.library.playlists}.watch(null).orEmpty().filterNot { it.isPublic }
+    val target=available.firstOrNull { it.id==settings.releasePlaylist }
     Page("Artist releases",padding) {
         title("Artist releases","From artists you follow. Open a release to save it or play the album.")
         item {
@@ -18,6 +21,23 @@ fun ReleasesScreen(padding:PaddingValues) {
                 prefs.settings.watch(prefs.settings.value).releaseAlerts) {
                 prefs.update { it.copy(releaseAlerts=!it.releaseAlerts) }
                 shell.graph.downloads.schedulePins()
+            }
+            if(settings.releasePlaylist!=null) {
+                SettingRow("Collect new releases",target?.name ?: "Playlist missing or public. Turn off to reset.",true) {
+                    prefs.update { it.copy(releasePlaylist=null) }
+                    shell.graph.downloads.schedulePins()
+                }
+            } else {
+                SettingRow("Collect new releases","Create a private playlist for new albums from artists you follow. Checks begin with a baseline.",false) {
+                    shell.act {
+                        val id=shell.library.createPlaylist("New releases")
+                        prefs.update { it.copy(releasePlaylist=id) }
+                        shell.graph.downloads.schedulePins()
+                    }
+                }
+            }
+            if(target!=null) SettingRow("Open ${target.name}","Keep this playlist offline to save new tracks automatically") {
+                shell.go(PlaylistRoute(target.id))
             }
         }
         if(offline) item { Notice("Offline mode","Reconnect to check for releases.") }
