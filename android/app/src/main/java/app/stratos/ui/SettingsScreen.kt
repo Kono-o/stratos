@@ -25,7 +25,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LocalContentColor
@@ -60,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import app.stratos.BuildConfig
 import app.stratos.R
+import app.stratos.play.ANDROID_AUTO
 import app.stratos.play.EqPresets
 import app.stratos.source.LyricProvider
 import coil3.SingletonImageLoader
@@ -86,6 +89,8 @@ fun SettingsScreen(padding: PaddingValues) {
     val context = LocalContext.current
     val s = shell.graph.prefs.settings.watch(shell.graph.prefs.settings.value)
     val session = shell.cloud.session.watch(shell.cloud.session.value)
+    var carHelp by remember { mutableStateOf(false) }
+    if (carHelp) CarHelp { carHelp = false }
     fun browse(address: String) = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, address.toUri())) }
 
 
@@ -106,11 +111,10 @@ fun SettingsScreen(padding: PaddingValues) {
                 }
             }
         }
-        item("account") {
+        if (session != null) item("account") {
             Group {
-                if (session == null) SettingRow("Sign in or create an account", "Keep your library on every phone", icon = R.drawable.ic_person) { shell.go(AccountRoute) }
-                else Row(Modifier.fillMaxWidth().clickable { shell.go(AccountRoute) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Initial(session.name, Modifier.size(54.dp))
+                Row(Modifier.fillMaxWidth().clickable { shell.go(AccountRoute) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Initial(session.name, Modifier.size(54.dp), face = session.face)
                     Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
                         Text(session.name, style = Type.Section, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("@${session.handle}", color = Ink.Soft, style = Type.Small)
@@ -119,12 +123,18 @@ fun SettingsScreen(padding: PaddingValues) {
                 }
             }
         }
+        if (session?.hasRecoveryCode == false) item("recovery") {
+            Group { SettingRow("You have no recovery code yet", "If you forget your password, there’d be no way back into your account. It takes a moment to make one.", icon = R.drawable.ic_key) { shell.sheet = Sheet.Recovery() } }
+        }
         item("main") {
             Group {
                 SettingRow("Look", "${(Modes.firstOrNull { it.first == s.mode } ?: Modes.first()).second}, ${shade(s.colour).name}", icon = R.drawable.ic_palette) { shell.go(LookRoute) }
                 SettingRow("Sound", if (s.eqOn && s.tuning.isNotEmpty()) "Parametric EQ" else if (s.eqOn) "Equaliser on" + (EqPresets.entries.firstOrNull { it.value == s.eq }?.let { ", ${it.key.lowercase()}" } ?: "") else "Equaliser off", icon = R.drawable.ic_tune) { shell.go(SoundRoute) }
+                SettingRow("Home", "Choose what’s on it, and in what order", icon = R.drawable.ic_home) { shell.go(HomeChoiceRoute) }
+                if (session != null) SettingRow("Your links", "What you shared, and how often it was opened", icon = R.drawable.ic_link) { shell.go(LinksRoute) }
                 SettingRow("YouTube Music", "Music catalogue and lyrics libraries", icon = R.drawable.ic_dns) { shell.go(SourcesRoute) }
                 SettingRow("Storage and privacy", if (s.wifiOnly) "Saves songs over Wi-Fi only" else "Saves songs over any connection", icon = R.drawable.ic_download) { shell.go(StorageRoute) }
+                if (remember { carInstalled(context) }) SettingRow("Android Auto", "Not available while driving? Here’s how to allow it.", icon = R.drawable.ic_car) { carHelp = true }
             }
         }
         item("about") {
@@ -143,6 +153,36 @@ fun SettingsScreen(padding: PaddingValues) {
             }
         }
     }
+}
+
+private fun carInstalled(context: android.content.Context) = runCatching { context.packageManager.getPackageInfo(ANDROID_AUTO, 0) }.isSuccess
+
+/** Android Auto only trusts the Play Store until it's told otherwise, and no app can change that for you. */
+@Composable
+internal fun CarHelp(onClose: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onClose, containerColor = Ink.Panel,
+        title = { Text("Use Stratos in your car", style = Type.Section) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
+                Text("Android Auto holds back apps from outside the Play Store. You can allow them once, while you’re parked.", color = Ink.Soft, style = Type.Body)
+                listOf("Open Android Auto’s settings with the button below.", "Scroll to the bottom and tap Version, then tap “Version and permission info” ten times. Tap OK.",
+                    "Open the menu in the top corner, choose Developer settings, and turn on Unknown sources.", "Disconnect your phone from the car, then connect it again.").forEachIndexed { i, step ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { Text("${i + 1}", color = Ink.Needle, style = Type.Button); Text(step, style = Type.Body) }
+                }
+            }
+        },
+        confirmButton = {
+            Action("Open settings") {
+                onClose()
+                // Its own settings page where the phone offers it, and its app info page otherwise.
+                listOf(Intent(Intent.ACTION_APPLICATION_PREFERENCES).setPackage(ANDROID_AUTO), Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$ANDROID_AUTO".toUri()))
+                    .firstOrNull { runCatching { context.startActivity(it) }.isSuccess }
+            }
+        },
+        dismissButton = { Action("Close", primary = false, onClick = onClose) },
+    )
 }
 
 /** A block of one of the app's colours. */
@@ -219,8 +259,21 @@ fun LookScreen(padding: PaddingValues) {
                 }
             }
         }
+        item("covers") {
+            Group("Covers") {
+                Text("Moving covers", Modifier.padding(start = Gutter - 2.dp, top = 16.dp), style = Type.Row)
+                Text("Some albums have a cover that moves. Each one takes a few megabytes the first time.", Modifier.padding(start = Gutter - 2.dp, end = Gutter, top = 2.dp, bottom = 10.dp), Ink.Soft, style = Type.Small)
+                val choices = listOf("wifi", "always", "off")
+                Tabs(listOf("On Wi-Fi", "Always", "Off"), choices.indexOf(s.movingCovers).coerceAtLeast(0), Modifier.padding(bottom = 6.dp)) { i -> prefs.update { it.copy(movingCovers = choices[i]) } }
+                SettingRow("Smaller covers on mobile data", "Less sharp, and about a fifth of the data", s.smallCovers) { prefs.update { it.copy(smallCovers = !it.smallCovers) } }
+            }
+        }
         item("feel") {
             Group("Feel") {
+                Text("Open on", Modifier.padding(start = Gutter - 2.dp, top = 16.dp, bottom = 10.dp), style = Type.Row)
+                val starts = listOf("home", "search", "library", "profile")
+                Tabs(listOf("Home", "Search", "Library", "Profile"), starts.indexOf(s.startTab).coerceAtLeast(0), Modifier.padding(bottom = 6.dp)) { i -> prefs.update { it.copy(startTab = starts[i]) } }
+                SettingRow("Keep the screen on", "While the player is open and music is playing", s.stayAwake) { prefs.update { it.copy(stayAwake = !it.stayAwake) } }
                 SettingRow("Light follows the phone", "Surfaces catch the light as you tilt", s.tilt) { prefs.update { it.copy(tilt = !it.tilt) } }
                 SettingRow("Clicks and ticks", "Small vibrations when you press and turn things", s.haptics) { prefs.update { it.copy(haptics = !it.haptics) } }
             }
@@ -480,20 +533,27 @@ fun AccountScreen(padding: PaddingValues) {
     var keep by remember { mutableStateOf(true) }
     Page("Account", padding) {
         if (session == null) {
-            title("Account", "An account keeps your library on every phone, and lets you share playlists and follow friends. Listening works without one.")
-            item("join") {
-                Column(Modifier.padding(horizontal = Gutter, vertical = 22.dp), Arrangement.spacedBy(10.dp)) {
-                    Action("Create account", Modifier.fillMaxWidth()) { shell.go(AuthRoute(true)) }
-                    Action("Sign in", Modifier.fillMaxWidth(), primary = false) { shell.go(AuthRoute(false)) }
-                }
-            }
+            title("Account", "This build has no server, so there are no accounts.")
         } else {
             title("Account", "Signed in as @${session.handle}")
+            item("signing") {
+                Group("Signing in") {
+                    SettingRow("Username", "@${session.handle}") { shell.sheet = Sheet.Rename }
+                    SettingRow("Password", "Changing it signs out your other devices") { shell.sheet = Sheet.Password }
+                    SettingRow("Recovery code", when (session.hasRecoveryCode) { true -> "You have one. Make another if you lost it or used it."; false -> "None yet. It’s the only way back in without your password."; null -> "The only way back in without your password" }) { shell.sheet = Sheet.Recovery() }
+                    androidx.compose.runtime.key(session.handle) { DeviceSessions() }
+                }
+            }
+            item("privacy") {
+                Group("Privacy") {
+                    PrivacyChoices()
+                    SettingRow("Blocked people") { ask = Ask.Blocked }
+                }
+            }
             item("rows") {
-                Group {
+                Group("Sync") {
                     SettingRow("Sync now", if (syncing) "Syncing" else "Your library syncs by itself as you change it") { shell.act("Your library is up to date") { shell.cloud.sync() } }
                     var operation by remember { mutableStateOf<String?>(null) }
-                    SettingRow("Your profile") { shell.go(ProfileRoute) }
                     val history=shell.library.dao.historyCursor().watch(null)
                     var historyTask by remember { mutableStateOf<String?>(null) }
                     SettingRow("Sync listening history","Combine music plays across your devices. Imported files and detailed records stay local.",history!=null) {
@@ -529,10 +589,10 @@ fun AccountScreen(padding: PaddingValues) {
                             shell.act("Backup updated"){shell.cloud.playbackBackup(task)}
                         }
                     }
-                    androidx.compose.runtime.key(session.token) { DeviceSessions() }
-                    SettingRow("Blocked people") { ask = Ask.Blocked }
                 }
-                Group {
+                Group("Your data") {
+                    SettingRow("Your links", "What you shared, and how often it was opened") { shell.go(LinksRoute) }
+                    Export()
                     SettingRow("Sign out") { ask = Ask.SignOut }
                     SettingRow("Delete account", "Removes your profile, playlists and likes for good") { ask = Ask.Delete }
                 }
@@ -542,8 +602,8 @@ fun AccountScreen(padding: PaddingValues) {
     val close = { ask = Ask.None }
     when (ask) {
         Ask.SignOut -> {
-            fun leave(stay: Boolean) { keep = stay; close(); shell.scope.launchCatching({ ask = Ask.Force }) { shell.cloud.signOut(stay); shell.graph.say(if (stay) "Signed out. Your library is still here." else "Signed out") } }
-            Choice("Sign out?", "Your playlists and likes stay in your account. Should they stay on this phone too? Offline songs stay either way.",
+            fun leave(stay: Boolean) { keep = stay; close(); shell.scope.launchCatching({ ask = Ask.Force }) { shell.cloud.signOut(stay); shell.graph.say(if (stay) "Signed out. Your library is waiting on this phone." else "Signed out") } }
+            Choice("Sign out?", "Your playlists and likes stay in your account. You’ll need to sign in again to use Stratos. Should they stay on this phone until then? Offline songs stay either way.",
                 "Keep on this phone" to { leave(true) }, "Remove from this phone" to { leave(false) }, close)
         }
         Ask.Force -> Confirm("Sign out without the server?", if (keep) "Stratos couldn't reach the server. Your library stays here, but this phone may still be listed as signed in." else "Stratos couldn't reach the server, so your latest changes would be lost. Cancel to keep them.",
@@ -592,6 +652,7 @@ private fun DeviceSessions() {
     var devices by remember { mutableStateOf<List<app.stratos.cloud.DeviceSession>?>(null) }
     var revoke by remember { mutableStateOf<app.stratos.cloud.DeviceSession?>(null) }
     var loading by remember { mutableStateOf(false) }
+    var others by remember { mutableStateOf(false) }
     fun refresh() {
         if(loading) return
         loading=true
@@ -609,7 +670,15 @@ private fun DeviceSessions() {
                 if(!device.current) revoke=device
             }
         }
+        if(rows.any { !it.current }) SettingRow("Sign out everywhere else","Only this phone stays signed in") { others=true }
         SettingRow("Refresh devices"){refresh()}
+    }
+    if(others) Confirm("Sign out everywhere else?","Your other devices keep their library and saved files, but stop syncing until you sign in on them again.","Sign out",{others=false}) {
+        shell.act {
+            val ended=shell.cloud.endOtherDevices()
+            devices=devices?.filter { it.current }
+            shell.graph.say("Signed out ${count(ended,"device")}")
+        }
     }
     revoke?.let { device ->
         Confirm("Sign out this device?","This ends the sign-in from ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(device.started))}. Its library and saved files stay on it, but it stops syncing.","Sign out",{revoke=null}) {

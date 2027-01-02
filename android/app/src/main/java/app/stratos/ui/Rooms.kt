@@ -19,7 +19,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-fun RoomsScreen(padding: PaddingValues) {
+fun RoomsScreen(padding: PaddingValues, first: String = "") {
     val shell = LocalShell.current
     val prefs = shell.graph.prefs
     val account = prefs.session.watch(prefs.session.value)
@@ -29,11 +29,11 @@ fun RoomsScreen(padding: PaddingValues) {
         Box(Modifier.padding(padding)) { Notice("Listening rooms unavailable", "Sign in, reconnect and turn off incognito to share music.") }
         return
     }
-    key(account.handle) { Rooms(padding) }
+    key(account.handle) { Rooms(padding, first) }
 }
 
 @Composable
-private fun Rooms(padding: PaddingValues) {
+private fun Rooms(padding: PaddingValues, first: String) {
     val shell = LocalShell.current
     val cloud = shell.cloud
     val prefs=shell.graph.prefs
@@ -77,6 +77,8 @@ private fun Rooms(padding: PaddingValues) {
             cloud.editRoom(active,action,id,songs,pos,member).also { if(action=="close") shell.player.leaveRoom(active.id) }
         }
     }
+    // Arriving by an invitation opens its room straight away.
+    LaunchedEffect(Unit) { if(first.isNotEmpty() && room==null) change { cloud.room(first) } }
     LaunchedEffect(joined,join,busy) {
         if(join && joined!=null && !busy && joined.revision >= (room?.revision ?: 0)) room=joined
     }
@@ -189,6 +191,9 @@ private fun Rooms(padding: PaddingValues) {
                 if(active.kind in listOf("playlist","party") && (active.mine || active.accepted)) {
                     SectionTitle("People")
                     if(active.mine && active.members.size<24) {
+                        SettingRow("Invite with a link","Anyone you give it to can join, until it ends",icon=R.drawable.ic_link) {
+                            shell.sheet=Sheet.Share(app.stratos.cloud.Shareable.room(active.id,active.name))
+                        }
                         Field(invite,{invite=it.trim().removePrefix("@").take(60)},"Invite by username",Modifier.padding(Gutter))
                         Action("Invite listener",Modifier.padding(horizontal=Gutter),enabled=invite.isNotBlank() && !busy) {
                             edit("invite",member=invite)

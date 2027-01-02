@@ -20,9 +20,13 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import app.stratos.source.CoverArt
 import app.stratos.MainActivity
 import app.stratos.R
 import app.stratos.StratosApp
@@ -45,7 +49,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -58,7 +66,7 @@ fun Track.toMediaItem(): MediaItem = MediaItem.Builder()
     .setUri(Uri.Builder().scheme("stratos").authority("track").appendPath(id).build())
     .setMediaMetadata(
         MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album)
-            .setArtworkUri(StratosApp.graph.catalog.art(art)?.toUri())
+            .setArtworkUri(StratosApp.graph.catalog.art(art)?.let { if (it.startsWith("https://i.ytimg.com/")) it else CoverArt.at(it, 544) }?.toUri())
             .setMediaType(if (isEpisode) MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE else MediaMetadata.MEDIA_TYPE_MUSIC)
             .setIsPlayable(true).setIsBrowsable(false).build(),
     )
@@ -138,8 +146,10 @@ class PlaybackService : MediaLibraryService() {
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setSeekBackIncrementMs(15_000).setSeekForwardIncrementMs(30_000)
             .build()
         player.attachGain(rack)
+        this.player = player
         fun speed() {
             val podcast = player.currentMediaItem?.mediaMetadata?.mediaType == MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE
             val rate = if (podcast) graph.prefs.settings.value.podcastSpeed.coerceIn(.75f, 2f) else 1f
@@ -155,6 +165,10 @@ class PlaybackService : MediaLibraryService() {
                 .setAudioAttributes(player.audioAttributes,false).build().apply { attachGain(second) }
         }
         player.addListener(object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED)) look()
+            }
+
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
                 graph.player.signal.value=""
                 speed()
@@ -230,22 +244,94 @@ class PlaybackService : MediaLibraryService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this).build().apply { setSmallIcon(R.drawable.ic_notification) })
-        session = MediaLibrarySession.Builder(this, player, Resume()).setSessionActivity(open).build()
+        look()
+        session = MediaLibrarySession.Builder(this, player, Resume()).setSessionActivity(open)
+            .setBitmapLoader(CacheBitmapLoader(Covers(this, scope)))
+            .setMediaButtonPreferences(SessionButtons.of(playing.value)).build()
+        keepButtons()
+        // Signing in, out, or changing a playlist on the phone should show in the car without reopening anything.
+        scope.launch {
+            graph.prefs.session.map { it?.token }.distinctUntilChanged().drop(1).collect { changed("home", "likes", "lists", "more") }
+        }
     }
 
+    private lateinit var player: ExoPlayer
+    private val playing = MutableStateFlow(Playing())
+    private val playingId = MutableStateFlow<String?>(null)
+    private fun playingTrack() = graph.player.queue.value.run { getOrNull(player.currentMediaItemIndex)?.takeIf { it.id == player.currentMediaItem?.mediaId } ?: find { it.id == player.currentMediaItem?.mediaId } }
+
+    /** Notes what the extra buttons depend on. */
+    private fun look() {
+        val item = player.currentMediaItem
+        playingId.value = item?.mediaId
+        val episode = item?.mediaMetadata?.mediaType == MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE
+        playing.update { it.copy(episode = episode, repeat = player.repeatMode, shuffle = graph.player.originalPositions != null,
+            radio = item?.mediaId?.startsWith("yt:") == true && !graph.prefs.settings.value.offlineMode && !graph.player.offlineOnly,
+            speed = graph.prefs.settings.value.podcastSpeed) }
+    }
+
+    @kotlin.OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun keepButtons() {
+        scope.launch { graph.player.now.map { it.shuffle }.distinctUntilChanged().collect { look() } }
+        scope.launch { graph.prefs.settings.map { it.podcastSpeed to it.offlineMode }.distinctUntilChanged().collect { look() } }
+        scope.launch { playingId.flatMapLatest { id -> if (id == null) flowOf(false) else graph.library.liked(id) }.collect { on -> playing.update { it.copy(liked = on) } } }
+        scope.launch {
+            var episode: Boolean? = null
+            playing.collect { now ->
+                val s = session ?: return@collect
+                if (now.episode != episode) {
+                    episode = now.episode
+                    for (c in s.connectedControllers) if (!plain(s, c)) s.setAvailableCommands(c, sessionCommands, SessionButtons.commands(now.episode))
+                }
+                s.setMediaButtonPreferences(SessionButtons.of(now))
+            }
+        }
+    }
+
+    /** The app's own player screen, which has every control already. */
+    private fun plain(session: MediaSession, controller: MediaSession.ControllerInfo) =
+        controller.uid == android.os.Process.myUid() && !session.isMediaNotificationController(controller)
+    private val sessionCommands by lazy {
+        MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon().addSessionCommands(SessionButtons.all).build()
+    }
+    private fun changed(vararg folders: String) { for (f in folders) session?.notifyChildrenChanged(f, Int.MAX_VALUE, null) }
+
     /** Lets the lock screen and headphone buttons pick up the last queue after a restart. */
-    private inner class Resume : CarLibrary(graph, scope) {
+    private inner class Resume : CarLibrary(this, graph, scope) {
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
-            val auto = "com.google.android.projection.gearhead"
             val own = controller.uid == android.os.Process.myUid()
-            val car = controller.packageName == auto && packageManager.getPackagesForUid(controller.uid)?.contains(auto) == true
+            val car = controller.packageName == ANDROID_AUTO && packageManager.getPackagesForUid(controller.uid)?.contains(ANDROID_AUTO) == true
             if (!own && !car && !controller.isTrusted) return MediaSession.ConnectionResult.reject()
-            return super.onConnect(session, controller)
+            if (plain(session, controller)) return super.onConnect(session, controller)
+            // The car can start this service with the app closed. Its queue and order come from here.
+            if (car) graph.player.connect()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailableSessionCommands(sessionCommands)
+                .setAvailablePlayerCommands(SessionButtons.commands(playing.value.episode)).build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession, controller: MediaSession.ControllerInfo, command: SessionCommand, args: android.os.Bundle,
+        ): ListenableFuture<SessionResult> {
+            val track = playingTrack()
+            when (command) {
+                SessionButtons.LIKE -> if (track != null) graph.scope.launch { graph.library.setLiked(track, !playing.value.liked) }
+                SessionButtons.SHUFFLE -> graph.player.toggleShuffle()
+                SessionButtons.REPEAT -> graph.player.cycleRepeat()
+                SessionButtons.RADIO -> scope.launch {
+                    try { graph.player.refreshUpcoming(QueueSource.RADIO) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { graph.say("Couldn’t find similar songs. Try again.") }
+                }
+                SessionButtons.SPEED -> graph.prefs.update { it.copy(podcastSpeed = nextSpeed(it.podcastSpeed)) }
+                else -> return super.onCustomCommand(session, controller, command, args)
+            }
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
 
         override fun onPlaybackResumption(
             mediaSession: MediaSession, controller: MediaSession.ControllerInfo, isForPlayback: Boolean,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            if (graph.needsAccount) return Futures.immediateFailedFuture(IllegalStateException("Sign in first"))
             val queue = graph.prefs.queue ?: return Futures.immediateFailedFuture(IllegalStateException("Nothing to resume"))
             return Futures.immediateFuture(
                 MediaSession.MediaItemsWithStartPosition(queue.tracks.map { it.toMediaItem() }, queue.index, queue.positionMs),

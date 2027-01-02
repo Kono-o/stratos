@@ -17,8 +17,12 @@ import app.stratos.source.Http
 import app.stratos.source.LyricsSource
 import app.stratos.source.MetadataSource
 import app.stratos.source.Mirrors
+import app.stratos.source.CoverArt
+import app.stratos.source.MovingCovers
+import app.stratos.source.SharpCovers
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import app.stratos.play.filmCache as openFilms
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import kotlinx.coroutines.CancellationException
@@ -46,10 +50,14 @@ class Graph(app: Application) {
     val prefs = Prefs(app).also { Http.networkPaused(it.settings.value.offlineMode) }
     private val db = Room.databaseBuilder(app, StratosDb::class.java, "stratos.db").addMigrations(*StratosDb.MIGRATIONS).build()
     val library: Library = Library(app, db, scope, { it !in prefs.settings.value.frozenAlbums }) { cloud.requestSync() }
-    val cloud: Cloud = Cloud(prefs, { library }, db, scope) { say(it) }
+    val cloud: Cloud = Cloud(prefs, { library }, db, scope, { player.halt() }) { say(it) }
+    /** Stratos is used signed in. Builds without a server have no accounts to ask for. */
+    val needsAccount get() = cloud.available && prefs.session.value == null
     val catalog = Catalog(library, prefs.privacy)
     val lyrics = LyricsSource(library.dao, prefs.privacy) { prefs.betterLyricsKey }
     val metadata = MetadataSource()
+    val films = MovingCovers(java.io.File(app.cacheDir, "films-found"))
+    internal val filmCache by lazy { openFilms(app) }
     val downloads = Downloads(app, library, prefs)
     internal val castQueue by lazy { CastQueue(this) }
     internal val output = NetworkOutput(app,library,prefs,scope)
@@ -113,7 +121,13 @@ class StratosApp : Application(), SingletonImageLoader.Factory {
     }
 
     override fun newImageLoader(context: coil3.PlatformContext) = ImageLoader.Builder(context)
-        .components { add(OkHttpNetworkFetcherFactory(callFactory = { images })) }
+        .components {
+            add(SharpCovers {
+                val saving = graph.prefs.settings.value.smallCovers && getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered == true
+                if (saving) CoverArt.SIZES.first() else CoverArt.SIZES.last()
+            })
+            add(OkHttpNetworkFetcherFactory(callFactory = { images }))
+        }
         .crossfade(180)
         .build()
 

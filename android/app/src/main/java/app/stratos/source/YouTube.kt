@@ -59,7 +59,7 @@ object YouTube {
     private val AUDIO_IN_MUXED = Regex("""mp4a|opus|vorbis|aac""", RegexOption.IGNORE_CASE)
     private val VISITOR = Regex("\"(?:visitorData|VISITOR_DATA)\":\"(.*?)\"")
 
-    private val client = Http.media.newBuilder().readTimeout(20, TimeUnit.SECONDS).build()
+    private val client = Http.ways { readTimeout(20, TimeUnit.SECONDS) }
     @Volatile private var visitor: String? = null
 
     private data class Browser(
@@ -310,7 +310,22 @@ object YouTube {
             sub.mapNotNull { it["text"].text }.firstOrNull(YEAR::matches))
     }.distinctBy { it.id }
 
-    suspend fun releases() = releaseCards(browse("FEmusic_new_releases_albums"))
+    /**
+     * Songs from one of YouTube Music's own playlists for a genre. Searching for the genre's name instead finds songs
+     * that happen to be called "Jazz". Empty when they don't keep one.
+     */
+    suspend fun editorial(genre: String?): List<Track> {
+        val words = genre?.split('/')?.first().orEmpty()
+        val found = parsePlaylists(filtered(if (genre == null) "The Hit List" else "$words hits", "EgeKAQQoADgBagwQDhAKEAMQBBAJEAU="))
+        val id = pickEditorial(found.filter { it.artist.startsWith("YouTube Music") }, words, java.time.LocalDate.now().year)?.id ?: return emptyList()
+        return parseSongs(browse(id.removePrefix("yt:"))).filter { it.durationMs == 0L || it.durationMs in 60_000..900_000 }
+    }
+    /** The newest list named after the genre, if there's one from about now. Otherwise whichever they put first. */
+    internal fun pickEditorial(lists: List<Album>, words: String, year: Int): Album? {
+        val named = lists.filter { Match.fold(it.title).contains(Match.fold(words)) }
+        fun made(a: Album) = Regex("20\\d\\d").find(a.title)?.value?.toInt()
+        return named.filter { (made(it) ?: 0) >= year - 1 }.maxByOrNull { made(it)!! } ?: named.firstOrNull { made(it) == null } ?: named.firstOrNull() ?: lists.firstOrNull()?.takeIf { words.isEmpty() }
+    }
 
     suspend fun artist(id: String): ArtistPage {
         require(id.startsWith("UC"))
@@ -671,8 +686,7 @@ object YouTube {
                     .header("User-Agent", agent).header("Origin", host).header("Referer", "$host/")
                     .post(body.toString().toRequestBody(JSON))
                 headers.forEach { (key, value) -> builder.header(key, value) }
-                // Uses this source's own client, which keeps lookup and playback on the same address family.
-                client.newCall(builder.build()).await().use { response ->
+                client.ask(builder.build()).use { response ->
                     val text = response.body.string()
                     if (!response.isSuccessful) throw HttpError(response.code, httpMessage(response.code))
                     val root = AppJson.parseToJsonElement(text.ifBlank { "null" })
@@ -696,6 +710,8 @@ object YouTube {
         429 -> "YouTube is getting too many requests. Try again in a moment."
         408, 500, 502, 503, 504 -> "YouTube is having trouble right now. Try again in a moment."
         404 -> "YouTube couldn't find that."
+        // Almost always the address the phone is on, which a whole network can share.
+        403 -> "YouTube is refusing this connection. Try another network, or try again later."
         else -> "YouTube refused the request ($code)"
     }
 

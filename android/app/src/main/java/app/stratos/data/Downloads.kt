@@ -13,6 +13,7 @@ import androidx.work.workDataOf
 import app.stratos.StratosApp
 import app.stratos.source.Http
 import app.stratos.source.HttpError
+import app.stratos.source.Ways
 import app.stratos.source.await
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -26,7 +27,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
@@ -382,10 +382,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         private const val MAX_ATTEMPTS = 4
         private val slots = Semaphore(2)
         private val transfers = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
-        private val downloadClient: OkHttpClient by lazy {
+        private val downloadClient: Ways by lazy {
             // A long recording can outlast the default read limit between chunks on a weak connection.
-            // Http.media keeps stream lookups and the audio on one address family, which YouTube requires.
-            Http.media.newBuilder().readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).build()
+            Http.ways { readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS) }
         }
     }
 }

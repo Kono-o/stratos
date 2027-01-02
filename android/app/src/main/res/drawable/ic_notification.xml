@@ -1,5 +1,6 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-    <path android:pathData="M16.76,7.24 V4.52 L14.72,2.48 H9.28 L7.24,4.52 V9.96 L9.28,12 H14.72 L16.76,14.04 V19.48 L14.72,21.52 H9.28 L7.24,19.48 V16.76" android:strokeColor="#FFFFFF" android:strokeWidth="2.11" android:strokeLineJoin="miter" />
-    <path android:pathData="M9.89,7.24 a2.11,2.11 0 1,0 4.22,0 a2.11,2.11 0 1,0 -4.22,0 Z M9.89,16.76 a2.11,2.11 0 1,0 4.22,0 a2.11,2.11 0 1,0 -4.22,0 Z" android:fillColor="#FFFFFF" />
+    <!-- The app icon in one colour, with a solid ring so it holds up at status bar size. -->
+    <path android:fillColor="#FFFFFF" android:pathData="M12.45,1.01A11.00,11.00 0 0,1 17.44,21.56L17.44,19.89A9.58,9.58 0 0,0 13.08,2.48ZM6.56,21.56A11.00,11.00 0 0,1 11.55,1.01L10.92,2.48A9.58,9.58 0 0,0 6.56,19.89ZM16.71,21.94A11.00,11.00 0 0,1 7.29,21.94L7.86,20.64A9.58,9.58 0 0,0 16.14,20.64Z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M12,1.1L16.99,12.63L16.99,21.47L12,9.94L7.01,21.47L7.01,12.63Z" />
 </vector>

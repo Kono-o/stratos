@@ -1,6 +1,7 @@
 package app.stratos.ui
 
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.first
 import android.content.Intent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -77,6 +78,14 @@ fun Sheets() {
         null -> Unit
         is Sheet.TrackMenu -> Bottom(close) { TrackMenu(sheet) }
         is Sheet.Info -> Bottom(close) { SongInfo(sheet) }
+        is Sheet.PlaylistMenu -> Bottom(close) { PlaylistMenu(sheet.list) }
+        is Sheet.AlbumMenu -> Bottom(close) { AlbumMenu(sheet.album) }
+        is Sheet.ArtistMenu -> Bottom(close) { ArtistMenu(sheet.artist) }
+        is Sheet.Share -> Bottom(close) { androidx.compose.runtime.key(sheet) { ShareSheet(sheet.draft, sheet.made) } }
+        is Sheet.Recovery -> Bottom(close) { RecoveryCode(sheet.welcome) }
+        is Sheet.Rename -> Bottom(close) { Rename() }
+        is Sheet.Password -> Bottom(close) { ChangePassword() }
+        is Sheet.EditProfile -> Bottom(close) { EditProfile() }
         is Sheet.AddTo -> Bottom(close) { AddTo(sheet) }
         is Sheet.NewPlaylist -> Bottom(close) { NewPlaylist(sheet) }
         is Sheet.CollectionOptions -> Bottom(close) { CollectionSettings(sheet.id) }
@@ -96,6 +105,71 @@ fun Sheets() {
 private fun Item(icon: Int, label: String, onClick: () -> Unit) = Row(
     Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 52.dp).padding(horizontal = Gutter), verticalAlignment = Alignment.CenterVertically,
 ) { Glyph(icon, tint = Ink.Soft, size = 22.dp); Text(label, Modifier.padding(start = 16.dp), style = Type.Row) }
+
+@Composable
+private fun MenuHead(title: String, detail: String, art: @Composable (Modifier) -> Unit) = Row(Modifier.padding(start = Gutter, end = Gutter, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+    art(Modifier.size(64.dp).clip(RoundedCornerShape(Corner.Art)))
+    Column(Modifier.padding(start = 14.dp)) {
+        Text(title, style = Type.Section, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(detail, Modifier.padding(top = 3.dp), Ink.Soft, style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Plays, queues or shares a collection whose songs still have to be read. */
+@Composable
+private fun PlayItems(from: String, load: suspend () -> List<app.stratos.data.Track>) {
+    val shell = LocalShell.current
+    fun with(block: (List<app.stratos.data.Track>) -> Unit) { shell.sheet = null; shell.act { block(load().ifEmpty { error("There are no songs here yet") }) } }
+    Item(R.drawable.ic_play_arrow, "Play") { with { shell.player.play(it, collectionId = from, playAll = true) } }
+    Item(R.drawable.ic_shuffle, "Shuffle") { with { shell.player.play(it, shuffle = true, collectionId = from) } }
+    Item(R.drawable.ic_queue_music, "Add to queue") { with { shell.player.enqueue(it); shell.graph.say("Added ${count(it.size, "song")} to the queue") } }
+}
+
+@Composable
+private fun PlaylistMenu(list: app.stratos.data.PlaylistCard) {
+    val shell = LocalShell.current
+    val prefs = shell.graph.prefs
+    suspend fun songs() = shell.library.playlistEntries(list.id).first().map { it.track }
+    MenuHead(list.name, count(list.count, "song") + if (list.isPublic) ", public" else ", private") { Covers(list.covers, it) }
+    PlayItems("playlist:${list.id}") { songs() }
+    Item(R.drawable.ic_share, "Share") { shell.share(list) }
+    Item(R.drawable.ic_edit, "Edit name and details") { shell.sheet = Sheet.EditPlaylist(list.id) }
+    Item(R.drawable.ic_playlist_add, "Copy to another playlist") { shell.act { shell.sheet = Sheet.AddTo(songs()) } }
+    val pinned = list.id in prefs.settings.watch(prefs.settings.value).pinnedLists
+    Item(if (pinned) R.drawable.ic_download_done else R.drawable.ic_download, if (pinned) "Stop keeping offline" else "Keep offline") {
+        shell.sheet = null
+        prefs.update { it.copy(pinnedLists = if (pinned) it.pinnedLists - list.id else it.pinnedLists + list.id) }
+        shell.graph.downloads.schedulePins()
+        if (pinned) shell.graph.say("Songs already saved stay on this phone")
+        else if (!prefs.settings.value.offlineMode) shell.act { shell.graph.downloads.save(songs(), true); shell.graph.say("Keeping ${list.name} offline") }
+    }
+    Item(R.drawable.ic_delete, "Delete playlist") { shell.deletePlaylist(list.id) }
+}
+
+@Composable
+private fun AlbumMenu(album: app.stratos.data.Album) {
+    val shell = LocalShell.current
+    val saved = shell.library.keep("albums") { shell.library.albums }.watch(null).orEmpty().any { it.id == album.id }
+    suspend fun songs() = shell.catalog.album(album.id).second
+    MenuHead(album.title, album.artist) { Art(album.art, it) }
+    PlayItems("album:${album.id}") { songs() }
+    Item(R.drawable.ic_share, "Share") { shell.act { shell.sheet = Sheet.Share(app.stratos.cloud.Shareable.album(album, songs())) } }
+    Item(R.drawable.ic_playlist_add, "Add to playlist") { shell.act { shell.sheet = Sheet.AddTo(songs()) } }
+    Item(R.drawable.ic_download, "Save offline") { shell.sheet = null; shell.act { shell.save(songs()) } }
+    album.artistId?.let { Item(R.drawable.ic_person, "Go to artist") { shell.go(ArtistRoute(it)); shell.sheet = null } }
+    Item(if (saved) R.drawable.ic_close else R.drawable.ic_favorite, if (saved) "Remove from library" else "Add to library") { shell.sheet = null; shell.keep(album, !saved) }
+}
+
+@Composable
+private fun ArtistMenu(artist: app.stratos.data.Artist) {
+    val shell = LocalShell.current
+    val saved = shell.library.keep("artists") { shell.library.artists }.watch(null).orEmpty().any { it.id == artist.id }
+    suspend fun songs() = shell.catalog.artist(artist.id).tracks
+    MenuHead(artist.name, if (saved) "Following" else "Artist") { Art(artist.art, it) }
+    PlayItems("artist:${artist.id}") { songs() }
+    Item(R.drawable.ic_share, "Share") { shell.act { shell.sheet = Sheet.Share(app.stratos.cloud.Shareable.artist(artist, songs())) } }
+    Item(if (saved) R.drawable.ic_close else R.drawable.ic_favorite, if (saved) "Stop following" else "Follow") { shell.sheet = null; shell.keep(artist, !saved) }
+}
 
 @Composable
 private fun TrackMenu(sheet: Sheet.TrackMenu) {
@@ -124,6 +198,7 @@ private fun TrackMenu(sheet: Sheet.TrackMenu) {
     Item(R.drawable.ic_playlist_play, "Play next", done { shell.player.playNext(t); shell.graph.say("Playing next") })
     Item(R.drawable.ic_queue_music, "Add to queue", done { shell.player.enqueue(listOf(t)); shell.graph.say("Added to queue") })
     Item(R.drawable.ic_playlist_add, "Add to playlist") { shell.sheet = Sheet.AddTo(listOf(t)) }
+    if (t.id.startsWith("yt:")) Item(R.drawable.ic_share, "Share") { shell.sheet = Sheet.Share(app.stratos.cloud.Shareable.track(t)) }
     if(t.isEpisode) t.showId?.let { id ->
         Item(R.drawable.ic_album,"Open show · ${t.artist}",done { shell.go(ShowRoute(id,t.artist)) })
         if(shell.player.now.value.track?.id==t.id) t.chapters.forEach { chapter ->
@@ -264,7 +339,6 @@ private fun EditPlaylist(id: String) {
     var name by remember(row.id) { mutableStateOf(row.name) }
     var about by remember(row.id) { mutableStateOf(row.description) }
     var public by remember(row.id) { mutableStateOf(row.isPublic) }
-    var sure by remember { mutableStateOf(false) }
     Text("Edit playlist", Modifier.padding(horizontal = Gutter), style = Type.Section)
     Column(Modifier.padding(horizontal = Gutter, vertical = 14.dp), Arrangement.spacedBy(10.dp)) {
         Field(name, { name = it.take(100) }, "Name")
@@ -272,14 +346,11 @@ private fun EditPlaylist(id: String) {
     }
     if (row.rule != null || row.children.playlistIds().isNotEmpty() || row.excluded != "[]") SettingRow("Private dynamic playlist", "Make a snapshot to share an independent copy.") {
         shell.sheet = Sheet.PlaylistLinks(id)
-    } else SettingRow("Public", if (session == null) "Sign in to share playlists" else "Shows on your profile, and anyone with the link can open it", public && session != null) { if (session == null) { shell.sheet = null; shell.go(AuthRoute()) } else public = !public }
+    } else if (session != null) SettingRow("Public", "Shows on your profile, and anyone with the link can open it", public) { public = !public }
     Column(Modifier.padding(horizontal = Gutter, vertical = 14.dp), Arrangement.spacedBy(10.dp)) {
         Action("Save", Modifier.fillMaxWidth(), enabled = name.isNotBlank()) { shell.sheet = null; shell.act { shell.library.editPlaylist(id) { it.copy(name = name.trim(), description = about.trim(), isPublic = public) } } }
-        Action(if (sure) "Tap again to delete" else "Delete playlist", Modifier.fillMaxWidth(), R.drawable.ic_delete, primary = false) {
-            if (!sure) sure = true else { shell.sheet = null; shell.nav.popBackStack(); shell.act {
-                val old = shell.library.deletePlaylist(id) ?: return@act
-                shell.graph.say("Deleted ${old.name}", "Undo") { shell.act { shell.library.restorePlaylist(old) } }
-            } }
+        Action("Delete playlist", Modifier.fillMaxWidth(), R.drawable.ic_delete, primary = false) {
+            shell.deletePlaylist(id)
         }
     }
 }
@@ -290,7 +361,7 @@ private fun AddMusic() {
     Text("Add music", Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp), style = Type.Section)
     SettingRow("New playlist", icon = R.drawable.ic_playlist_add) { shell.sheet = Sheet.NewPlaylist() }
     SettingRow("Import audio files", "Copy music from this device", icon = R.drawable.ic_add) { shell.importFiles() }
-    SettingRow("Add from a link", "A YouTube Music song, album or playlist", icon = R.drawable.ic_link) { shell.sheet = Sheet.Link() }
+    SettingRow("Add from a link", "A song, album or playlist from YouTube Music, or anything from Stratos", icon = R.drawable.ic_link) { shell.sheet = Sheet.Link() }
 }
 
 @Composable
@@ -303,9 +374,10 @@ private fun AddLink(start: String) {
     val playlist = remember(link) { video == null && YouTube.albumKey(link) != null }
     Column(Modifier.padding(horizontal = Gutter), Arrangement.spacedBy(14.dp)) {
         Text("Add from a link", style = Type.Section)
-        Text("Paste a YouTube Music song, album or playlist link.", color = Ink.Soft, style = Type.Body)
+        Text("Paste a link from YouTube Music, or one somebody shared from Stratos.", color = Ink.Soft, style = Type.Body)
         Field(link, { link = it.trim() }, "https://", keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri))
         problem?.let { Text(it, style = Type.Body) }
+        if (app.stratos.cloud.Address.of(link) != null) { Action("Open", Modifier.fillMaxWidth()) { shell.sheet = null; shell.visit(link) }; return@Column }
         fun look(add: Boolean) {
             busy = true; problem = null
             // The sheet may be closed, or replaced, before the answer arrives. Then nothing should open or close by itself.

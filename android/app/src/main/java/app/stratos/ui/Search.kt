@@ -287,7 +287,7 @@ private fun Results(r: SearchResults, padding: PaddingValues) {
                     }
                 }
                 4 -> when {
-                    session == null -> item { Notice("Find your friends", "Sign in to look people up and follow their playlists.", action = "Sign in") { shell.go(AuthRoute()) } }
+                    session == null -> item { Notice("Find your friends", "Looking people up needs an account, and this build has no server for them.") }
                     people is Load.Failed -> item { Notice("Couldn't search people", people.message, action = "Try again") { shell.reload("people:${r.query}") } }
                     people?.value?.isEmpty() == true -> item { Notice("Nobody by that name", "Try their exact handle.") }
                     else -> people?.value?.let { found -> items(found.size, { found[it].handle }) { PersonRow(found[it]) } }
@@ -341,15 +341,15 @@ fun ListRow(title: String, detail: String, end: String?, onClick: () -> Unit, mo
 @Composable
 fun PersonRow(person: Person) {
     val shell = LocalShell.current
-    ListRow(person.name, "@${person.handle}", count(person.followers, "follower"), { shell.go(PersonRoute(person.handle)) }) { Initial(person.name, it) }
+    ListRow(person.name, "@${person.handle}", count(person.followers, "follower"), { shell.go(PersonRoute(person.handle)) }) { Initial(person.name, it, face = person.face) }
 }
 
 /** People have no uploaded picture, so their initial is lit up on glass. */
 @Composable
-fun Initial(name: String, modifier: Modifier = Modifier, big: Boolean = false, framed: Boolean = true) = Glass(modifier, if (framed) Corner.Glass else 0.dp, Alignment.Center, framed) {
+fun Initial(name: String, modifier: Modifier = Modifier, big: Boolean = false, framed: Boolean = true, face: String = "") = Glass(modifier, if (framed) Corner.Glass else 0.dp, Alignment.Center, framed) {
     Canvas(Modifier.fillMaxSize()) {
-        // Everyone's pattern comes from their own name.
-        val seed = name.trim().lowercase().hashCode(); val n = 9; val cell = size.width / n; val rows = (size.height / cell).roundToInt()
+        // Everyone's pattern comes from their own name, until they ask for another.
+        val seed = face.ifEmpty { name }.trim().lowercase().hashCode(); val n = 9; val cell = size.width / n; val rows = (size.height / cell).roundToInt()
         for (r in 0 until rows) for (c in 0 until n) {
             val bit = (seed * 31 + r * 7919 + minOf(c, n - 1 - c) * 104729).let { it xor (it ushr 13) } * 1274126177
             val v = ((bit ushr 16) and 7) / 7f

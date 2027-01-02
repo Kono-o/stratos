@@ -285,7 +285,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
         if (!offlineOnly && state.value.track?.isLocal == false) controller?.pause()
     }
 
-    fun play(tracks: List<Track>, index: Int = 0, shuffle: Boolean = false, offline: Boolean = false, collectionId: String? = null, playAll: Boolean = false) {
+    fun play(tracks: List<Track>, index: Int = 0, shuffle: Boolean = false, offline: Boolean = false, collectionId: String? = null, playAll: Boolean = false, startMs: Long = 0) {
         if (tracks.isEmpty()) return
         following.value?.let { leaveRoom(it.id) }
         val request = prefs.privacy.session.value
@@ -322,7 +322,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
             val ordered = order.map(available::get)
             val start = if (shuffled || playAll) 0 else order.indexOf(startAt).coerceAtLeast(0)
             val episode = ordered[start]
-            val resume = if (episode.isEpisode && !request.active) library.dao.episode(episode.id)?.resumeMs ?: 0L else 0L
+            val resume = if (startMs > 0) startMs else if (episode.isEpisode && !request.active) library.dao.episode(episode.id)?.resumeMs ?: 0L else 0L
             if (prefs.privacy.session.value != request) return@launch
             session { c ->
                 saveJob?.cancel()
@@ -383,7 +383,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
         scope.launch { if(prefs.privacy.canRecord(privacy.generation)) library.remember(restored) }
     }
 
-    internal fun acceptCarQueue(tracks: List<Track>, offline: Boolean, collectionId: String?) {
+    internal fun acceptCarQueue(tracks: List<Track>, offline: Boolean, collectionId: String?, ranks: List<Int>? = null) {
         following.value?.let { if (collectionId!="room:${it.id}") leaveRoom(it.id) }
         playRequest?.cancel()
         saveJob?.cancel()
@@ -395,7 +395,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
         offlineOnly = offline
         pinned.value = emptySet()
         prefs.privacy.startedQueue(prefs.privacy.session.value)
-        originalPositions = null
+        originalPositions = ranks
         queue.value = tracks
     }
 
@@ -486,6 +486,13 @@ class PlayerController(private val context: Context, private val scope: Coroutin
             context.startActivity(android.content.Intent(android.provider.Settings.ACTION_SOUND_SETTINGS)
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
         }.onFailure { notify("Open your phone’s sound settings to choose an output") }
+    }
+
+    /** Signing out ends what was playing. It stays in the queue for whoever signs in and keeps the library. */
+    fun halt() {
+        following.value?.let { leaveRoom(it.id) }
+        playRequest?.cancel()
+        scope.launch(Dispatchers.Main) { controller?.run { pause(); stop() } }
     }
 
     fun playNext(track: Track) = insert(listOf(track), true)

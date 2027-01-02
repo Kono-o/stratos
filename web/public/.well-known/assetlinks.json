@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.stratos.player",
+      "sha256_cert_fingerprints": [
+        "F8:78:48:A6:0E:93:EB:91:55:8A:92:91:92:10:5D:E3:AB:A4:9E:30:AF:0A:E9:63:BB:95:85:F5:66:30:E6:84"
+      ]
+    }
+  }
+]

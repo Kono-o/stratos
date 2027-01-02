@@ -11,7 +11,14 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,7 +52,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.stratos.R
+import app.stratos.cloud.Shareable
 import app.stratos.source.attempt
+import kotlinx.coroutines.flow.first
 import java.time.LocalDate
 import java.util.Locale
 import kotlin.math.min
@@ -58,32 +67,24 @@ fun ProfileScreen(padding: PaddingValues) {
     val top = shell.library.keep("top") { shell.library.mostPlayed(30, 5) }.watch(null).orEmpty()
     val public = shell.library.keep("playlists") { shell.library.playlists }.watch(null).orEmpty().filter { it.isPublic }
     val now = shell.player.now.watch(shell.player.now.value)
-    var editing by remember { mutableStateOf(false) }
     LaunchedEffect(session?.token) { if (session != null) attempt { shell.cloud.refreshMe() } }
 
     LazyColumn(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()), contentPadding = PaddingValues(bottom = padding.calculateBottomPadding() + 24.dp)) {
         item("head") {
             if (session == null) {
                 PageTitle("Profile") { IconKey(R.drawable.ic_settings, "Settings") { shell.go(SettingsRoute) } }
-                Column(Modifier.padding(horizontal = Gutter)) {
-                    Text("Sign in to keep your library on every phone, share playlists, and follow friends. Listening works without an account.", color = Ink.Soft, style = Type.Body)
-                    androidx.compose.foundation.layout.FlowRow(Modifier.padding(top = 18.dp), Arrangement.spacedBy(10.dp), Arrangement.spacedBy(10.dp)) {
-                        Action("Create account") { shell.go(AuthRoute(true)) }
-                        Action("Sign in", primary = false) { shell.go(AuthRoute(false)) }
-                    }
-                }
             } else {
                 Row(Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter - 2.dp, top = 12.dp), Arrangement.spacedBy(8.dp)) {
-                    Initial(session.name, Modifier.size(112.dp), big = true)
+                    Initial(session.name, Modifier.size(112.dp).clickable(onClickLabel = "Edit profile") { shell.sheet = Sheet.EditProfile }, big = true, face = session.face)
                     Spacer(Modifier.weight(1f))
-                    if (shell.cloud.available) ShareProfile(session.handle)
+                    ShareKey { Shareable.person(session.handle, session.name) }
                     IconKey(R.drawable.ic_settings, "Settings") { shell.go(SettingsRoute) }
                 }
                 Who(session.name, session.handle, session.bio)
                 Figures(session.followers, session.following, public.size, session.handle)
-                SettingRow("Listening rooms", "Shared playlists, parties, blends and other devices") { shell.go(RoomsRoute) }
+                SettingRow("Listening rooms", "Shared playlists, parties, blends and other devices") { shell.go(RoomsRoute()) }
                 SettingRow("Messages", "Chat and share music") { shell.go(InboxRoute) }
-                Action("Edit profile", Modifier.padding(horizontal = Gutter).fillMaxWidth(), primary = false) { editing = true }
+                Action("Edit profile", Modifier.padding(horizontal = Gutter).fillMaxWidth(), primary = false) { shell.sheet = Sheet.EditProfile }
             }
         }
         item("listening") { SettingRow("Listening stats", "Taste DNA, playback habits and discovery", icon = R.drawable.ic_history) { shell.go(ListeningRoute()) } }
@@ -98,18 +99,8 @@ fun ProfileScreen(padding: PaddingValues) {
         if (session != null) item("public") {
             SectionTitle("Public playlists")
             if (public.isEmpty()) Text("Playlists are private by default. Edit one to share it here.", Modifier.padding(horizontal = Gutter), Ink.Soft, style = Type.Body)
-            else Shelf(public, { it.id }) { p -> MiniDisc(p.id, p.name, count(p.count, "song"), p.covers, Modifier.width(150.dp).presses { shell.go(PlaylistRoute(p.id)) }) }
+            else Shelf(public, { it.id }) { p -> MiniDisc(p.id, p.name, count(p.count, "song"), p.covers, Modifier.width(160.dp).presses({ shell.sheet = Sheet.PlaylistMenu(p) }) { shell.go(PlaylistRoute(p.id)) }) { shell.sheet = Sheet.PlaylistMenu(p) } }
         }
-    }
-    if (editing && session != null) EditProfile(session.name, session.bio) { editing = false }
-}
-
-@Composable
-private fun ShareProfile(handle: String) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    IconKey(R.drawable.ic_share, "Share your handle") {
-        val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, "I'm @$handle on Stratos\n${app.stratos.BuildConfig.SITE_URL}")
-        context.startActivity(android.content.Intent.createChooser(send, null))
     }
 }
 
@@ -176,16 +167,16 @@ fun PersonScreen(handle: String, padding: PaddingValues) {
     val session = shell.cloud.session.watch(null)
     var menu by remember { mutableStateOf(false) }
     var reporting by remember { mutableStateOf(false) }
-    Page(person?.name.orEmpty(), padding, { if (session != null && person?.isMe == false) IconKey(R.drawable.ic_more_vert, "More options") { menu = true } }) {
+    Page(person?.name.orEmpty(), padding, { if (person != null) ShareKey { Shareable.person(person.handle, person.name) }; if (session != null && person?.isMe == false) IconKey(R.drawable.ic_more_vert, "More options") { menu = true } }) {
         if (load is Load.Busy) item { RowPlaceholders(4) }
         if (load is Load.Failed) item { Notice("Profile unavailable", load.message, action = "Try again") { shell.reload(key) } }
         if (person == null) return@Page
         item("head") {
-            Initial(person.name, Modifier.padding(start = Gutter).size(112.dp), big = true)
+            Initial(person.name, Modifier.padding(start = Gutter).size(112.dp), big = true, face = person.face)
             Who(person.name, person.handle, person.bio)
             Figures(person.followers, person.following, person.playlists.size, person.handle)
             if (!person.isMe) Action(if (person.isFollowed) "Following" else "Follow", Modifier.padding(horizontal = Gutter).fillMaxWidth(), if (person.isFollowed) R.drawable.ic_check else null, !person.isFollowed) {
-                if (session == null) shell.go(AuthRoute()) else shell.act {
+                if (session != null) shell.act {
                     shell.cloud.follow(handle, !person.isFollowed)
                     shell.reload(key); shell.reload("feed:${session.handle}")
                 }
@@ -228,83 +219,113 @@ fun PeopleScreen(handle: String, kind: String, padding: PaddingValues) {
     }
 }
 
+/** Shown instead of the app while nobody is signed in. Nothing on the phone is touched in the meantime. */
 @Composable
-private fun EditProfile(name: String, bio: String, onClose: () -> Unit) {
+fun Gate() {
     val shell = LocalShell.current
-    var newName by remember { mutableStateOf(name) }
-    var newBio by remember { mutableStateOf(bio) }
-    Bottom(onClose) {
-        Column(Modifier.padding(horizontal = Gutter), Arrangement.spacedBy(10.dp)) {
-            Text("Edit profile", style = Type.Section)
-            Field(newName, { newName = it.take(50) }, "Name")
-            Field(newBio, { newBio = it.take(200) }, "Bio", singleLine = false)
-            Action("Save", Modifier.fillMaxWidth(), enabled = newName.isNotBlank()) { shell.act("Profile updated") { shell.cloud.saveProfile(newName, newBio); onClose() } }
-        }
+    val owner = remember { shell.graph.prefs.keptOwner }
+    val holds by androidx.compose.runtime.produceState(false) {
+        value = attempt { shell.library.likes.first().isNotEmpty() || shell.library.playlists.first().isNotEmpty() } == true
     }
+    GatePage(when {
+        owner != null -> "Your library is still on this phone. It opens again once you’re signed in."
+        holds -> "Stratos now needs an account. Everything on this phone stays, and joins the account you use."
+        else -> "Stratos needs an account. Your library follows you to every phone."
+    })
 }
 
 @Composable
-fun AuthScreen(create: Boolean, padding: PaddingValues) {
+private fun GatePage(note: String) = Column(
+    Modifier.fillMaxSize().body().pointerInput(Unit) { detectTapGestures { } }.windowInsetsPadding(WindowInsets.safeDrawing)
+        .verticalScroll(rememberScrollState()).padding(top = 48.dp, bottom = 24.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+) {
+    Column(Modifier.widthIn(max = 480.dp)) {
+        Icon(painterResource(R.drawable.wordmark), "Stratos", Modifier.padding(start = Gutter, bottom = 22.dp).height(34.dp), Ink.Text)
+        AccountForm(note)
+    }
+}
+
+private enum class Way { Create, SignIn, Recover }
+
+/** Creates an account, signs in to one, or gets back into one with its recovery code. */
+@Composable
+internal fun AccountForm(note: String, onDone: () -> Unit = {}) {
     val shell = LocalShell.current
-    var creating by rememberSaveable { mutableStateOf(create) }
-    var login by rememberSaveable { mutableStateOf("") }
+    val owner = remember { shell.graph.prefs.keptOwner }
+    val offline = shell.graph.prefs.settings.watch(shell.graph.prefs.settings.value).offlineMode
+    var way by rememberSaveable { mutableStateOf(if (owner == null) Way.Create else Way.SignIn) }
+    val creating = way == Way.Create
+    var login by rememberSaveable { mutableStateOf(owner.orEmpty()) }
+    var code by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var reveal by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     val username = login.trim().removePrefix("@").lowercase()
-    val valid = username.matches(Regex("[a-z0-9_]{3,24}"))
+    val valid = username.matches(USERNAME)
     var available by remember(username, creating) { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(username, creating) {
-        if (creating && valid) {
+    LaunchedEffect(username, creating, offline) {
+        if (creating && valid && !offline) {
             kotlinx.coroutines.delay(400)
             available = attempt { shell.cloud.availableName(username) }
         }
     }
-    val ready = valid && password.length in (if (creating) 8 else 1)..128 && (!creating || available != false)
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val ready = valid && password.length in (if (way == Way.SignIn) 1 else 8)..128 && (!creating || available != false) && (way != Way.Recover || code.count(Char::isLetterOrDigit) >= 20)
 
     var mix by remember { mutableStateOf<String?>(null) }
     fun submit(merge: Boolean? = null) {
-        if (!ready || busy) return
+        if (!ready || busy || offline) return
         if (merge == null) shell.cloud.otherLibrary(username)?.let { mix = it; return }
         busy = true
         problem = null
-        scope.launchCatching({ problem = explain(it); busy = false }) {
-            shell.cloud.authenticate(username, password, creating, merge)
+        val how = way
+        // This form goes away as soon as it works, which mustn't cut the sign-in short.
+        shell.scope.launchCatching({ problem = explain(it); busy = false }) {
+            if (how == Way.Recover) {
+                shell.cloud.recover(username, code, password)
+                // The code is used up now. If signing in fails after this, the new password is all it takes.
+                way = Way.SignIn; code = ""
+            }
+            shell.cloud.authenticate(username, password, how == Way.Create, merge)
             password = ""
-            shell.graph.say("Signed in as @$username")
-            shell.nav.popBackStack()
+            onDone()
+            if (how == Way.Recover) shell.graph.say("You have a new password, and need a new recovery code") else shell.graph.say("Signed in as @$username")
+            if (how != Way.SignIn) shell.sheet = Sheet.Recovery(how == Way.Create)
         }
     }
+    fun turn(to: Way) { way = to; problem = null; password = "" }
     mix?.let { owner ->
         Choice("Keep @$owner's library?", "This phone still holds playlists and likes from @$owner. They can join @$username, or leave this phone. @$owner keeps whatever was already synced.",
             "Add them to @$username" to { mix = null; submit(true) }, "Remove from this phone" to { mix = null; submit(false) }, { mix = null })
     }
-    Page("", padding) {
-        item {
-            Column(Modifier.padding(horizontal = Gutter).imePadding(), Arrangement.spacedBy(10.dp)) {
-                Icon(painterResource(R.drawable.wordmark), "Stratos", Modifier.height(34.dp), Ink.Text)
-                Text(if (creating) "Create your account" else "Welcome back", Modifier.padding(top = 22.dp, bottom = 8.dp).semantics { heading() }, style = Type.Title)
-                Field(login, { if (!busy) { login = it; problem = null } }, "Username",
-                    keyboard = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next))
-                if (creating) Text(when {
-                    !valid -> "Use 3–24 letters a–z, numbers or underscores."
-                    available == false -> "That username is unavailable."
-                    available == true -> "@$username is available."
-                    else -> "Your profile will appear as @$username."
-                }, color = if (available == false) Ink.Needle else Ink.Soft, style = Type.Small)
-                Field(password, { if (!busy) { password = it; problem = null } }, if (creating) "Password, 8–128 characters" else "Password",
-                    keyboard = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-                    actions = KeyboardActions(onDone = { submit() }),
-                    transform = if (reveal) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
-                    trailing = { Text(if (reveal) "Hide" else "Show", Modifier.clickable { reveal = !reveal }.padding(10.dp), style = Type.Tab) })
-                if (creating) Text("Save your password. There is no email recovery.", color = Ink.Soft, style = Type.Small)
-                problem?.let { Text(it, color = Ink.Needle, style = Type.Body) }
-                Action(if (busy) "One moment" else if (creating) "Create account" else "Sign in", Modifier.fillMaxWidth(), enabled = ready && !busy) { submit() }
-                Text(if (creating) "I already have an account" else "I'm new here", Modifier.fillMaxWidth().clickable(enabled = !busy) {
-                    creating = !creating; problem = null; reveal = false
-                }.padding(vertical = 14.dp), Ink.Soft, style = Type.Button)
+    Column(Modifier.fillMaxWidth().padding(horizontal = Gutter), Arrangement.spacedBy(10.dp)) {
+        Text(when (way) { Way.Create -> "Create your account"; Way.SignIn -> "Welcome back"; Way.Recover -> "Set a new password" }, Modifier.semantics { heading() }, style = Type.Title)
+        Text(if (way == Way.Recover) "Use the recovery code you saved from Settings. It works once, and signs out every phone that’s still signed in." else note, Modifier.padding(bottom = 8.dp), Ink.Soft, style = Type.Body)
+        if (offline) Column(Modifier.padding(bottom = 8.dp), Arrangement.spacedBy(10.dp)) {
+            Text("Offline mode is on, and signing in needs the internet.", color = Ink.Needle, style = Type.Body)
+            Action("Turn off offline mode", Modifier.fillMaxWidth()) { shell.graph.setOffline(false) }
+        }
+        Field(login, { if (!busy) { login = it; problem = null } }, "Username",
+            keyboard = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next))
+        if (creating) Text(when {
+            !valid -> "Use 3–24 letters a–z, numbers or underscores."
+            available == false -> "That username is unavailable."
+            available == true -> "@$username is available."
+            else -> "Your profile will appear as @$username."
+        }, color = if (available == false) Ink.Needle else Ink.Soft, style = Type.Small)
+        if (way == Way.Recover) Field(code, { if (!busy) { code = it.take(80); problem = null } }, "Recovery code", singleLine = false,
+            keyboard = KeyboardOptions(KeyboardCapitalization.Characters, autoCorrectEnabled = false, imeAction = ImeAction.Next))
+        Secret(password, when (way) { Way.Create -> "Password, 8–128 characters"; Way.SignIn -> "Password"; Way.Recover -> "New password, 8–128 characters" }, true, { submit() }) { if (!busy) { password = it; problem = null } }
+        if (creating) Text("You’ll get a recovery code next, in case you forget it.", color = Ink.Soft, style = Type.Small)
+        problem?.let { Text(it, color = Ink.Needle, style = Type.Body) }
+        Action(if (busy) "One moment" else when (way) { Way.Create -> "Create account"; Way.SignIn -> "Sign in"; Way.Recover -> "Set password and sign in" }, Modifier.padding(top = 6.dp).fillMaxWidth(), enabled = ready && !busy && !offline) { submit() }
+        @Composable fun Other(text: String, to: Way) = Text(text, Modifier.fillMaxWidth().clickable(enabled = !busy) { turn(to) }.padding(vertical = 14.dp), Ink.Soft, style = Type.Button)
+        when (way) {
+            Way.Create -> Other("I already have an account", Way.SignIn)
+            Way.SignIn -> { Other("I forgot my password", Way.Recover); Other("I’m new here", Way.Create) }
+            Way.Recover -> {
+                Text("No code? Nobody can open the account without one. You can create a new account and bring this phone’s library along.", color = Ink.Soft, style = Type.Small)
+                Other("Back to sign in", Way.SignIn)
             }
         }
     }

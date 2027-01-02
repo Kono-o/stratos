@@ -13,6 +13,9 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
+    <!-- To recognise Android Auto when it connects, and to open its settings. -->
+    <queries><package android:name="com.google.android.projection.gearhead" /></queries>
+
     <application
         android:name=".StratosApp"
         android:allowBackup="false"
@@ -23,6 +26,8 @@
         android:theme="@style/Theme.Stratos">
         <meta-data android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME" android:value="app.stratos.ui.StratosCastOptions" />
         <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />
+        <meta-data android:name="androidx.car.app.TintableAttributionIcon" android:resource="@drawable/ic_notification" />
+        <meta-data android:name="com.google.android.gms.car.notification.SmallIcon" android:resource="@drawable/ic_notification" />
 
         <activity
             android:name=".MainActivity"
@@ -39,6 +44,24 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="stratos" android:host="playlist" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="stratos" android:host="open" />
+            </intent-filter>
+            <!-- Shared links. The site names this app as theirs, so they open here without asking. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="${siteHost}" />
+                <data android:pathPrefix="/s/" />
+                <data android:pathPrefix="/song/" />
+                <data android:pathPrefix="/playlist" />
+                <data android:pathPrefix="/@" />
             </intent-filter>
             <intent-filter android:label="@string/import_link">
                 <action android:name="android.intent.action.SEND" />
@@ -57,6 +80,14 @@
                 <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
+
+        <!-- Covers for lists in the car. It turns away everyone but Android Auto. -->
+        <provider android:name=".play.ArtProvider" android:authorities="${applicationId}.art" android:exported="true" />
+
+        <!-- Pictures of links, lent to the app they're shared with. -->
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.shared" android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/shared_files" />
+        </provider>
 
         <receiver
             android:name="androidx.media3.session.MediaButtonReceiver"

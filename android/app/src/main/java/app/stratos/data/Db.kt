@@ -145,6 +145,7 @@ interface StratosDao {
     @Query("SELECT * FROM saved WHERE kind = :kind AND removed = 0 ORDER BY at DESC") fun saved(kind: String): Flow<List<SavedRow>>
     @Query("SELECT * FROM saved WHERE dirty = 1") suspend fun dirtySaved(): List<SavedRow>
     @Query("SELECT kind, itemId, at, dirty FROM saved WHERE itemId NOT LIKE 'local:%'") suspend fun savedStamps(): List<SavedStamp>
+    @Query("SELECT COUNT(*) > 0 FROM saved WHERE kind = :kind AND itemId = :id AND removed = 0") fun isSaved(kind: String, id: String): Flow<Boolean>
     @Query("SELECT at FROM saved WHERE kind = :kind AND itemId = :id") suspend fun savedAt(kind: String, id: String): Long?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putSaved(rows: List<SavedRow>)
     @Query("DELETE FROM saved WHERE kind = :kind AND itemId = :id") suspend fun dropSaved(kind: String, id: String)

@@ -19,7 +19,11 @@ export const auth = betterAuth({
     minPasswordLength: 8,
     maxPasswordLength: 128,
   },
-  user: { additionalFields: { bio: { type: "string", required: false, defaultValue: "", input: false } } },
+  user: { additionalFields: {
+    bio: { type: "string", required: false, defaultValue: "", input: false },
+    // Draws the person's pattern. Empty until they ask for another one than their name gives.
+    face: { type: "string", required: false, defaultValue: "", input: false },
+  } },
   session: { expiresIn: 60 * 60 * 24 * 90, updateAge: 60 * 60 * 24 },
   rateLimit: { enabled: true, storage: "database", window: 60, max: 60 },
   advanced: { ipAddress: { ipAddressHeaders: ["x-vercel-forwarded-for", "x-forwarded-for"] } },

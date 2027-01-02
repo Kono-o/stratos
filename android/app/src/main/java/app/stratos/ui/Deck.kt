@@ -65,6 +65,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -92,6 +93,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -109,6 +111,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
@@ -231,7 +234,11 @@ private fun TabRow(current: Int, tabs: List<Pair<String, Int>>, onSelect: (Int) 
                 Arrangement.Center, Alignment.CenterHorizontally,
             ) {
                 Glyph(icon, tint = tint, size = 23.dp)
-                Text(label, Modifier.padding(top = 3.dp), if (on) Ink.Text else Ink.Soft, style = Type.Nav, maxLines = 1)
+                // Large text grows until the longest name would be cut off.
+                val density = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale.coerceAtMost((each / 42.dp).coerceAtLeast(1f)))) {
+                    Text(label, Modifier.padding(top = 3.dp), if (on) Ink.Text else Ink.Soft, style = Type.Nav, maxLines = 1)
+                }
             }
         }
         Wheel(Modifier.align(Alignment.Center).requiredSize(wheel), compact = true)
@@ -376,6 +383,9 @@ fun DeckScreen() {
     val shell = LocalShell.current
     val now = shell.player.now.watch(shell.player.now.value)
     BackHandler(shell.playerOpen) { if (shell.panel != Panel.None) shell.panel = Panel.None else shell.playerOpen = false }
+    val awake = shell.graph.prefs.settings.watch(shell.graph.prefs.settings.value).stayAwake && now.playing && shell.playerOpen
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(awake) { view.keepScreenOn = awake; onDispose { view.keepScreenOn = false } }
     val track = now.track
     if (track == null) { LaunchedEffect(Unit) { shell.playerOpen = false }; return }
     val saved = shell.library.keep("downloads") { shell.library.downloads }.watch(null).orEmpty().firstOrNull { it.trackId == track.id }?.state
@@ -460,8 +470,7 @@ fun DeckScreen() {
                     val prefs = shell.graph.prefs
                     val speed = prefs.settings.watch(prefs.settings.value).podcastSpeed
                     DeckTab(R.drawable.ic_timer, "${speed}×", speed != 1f) {
-                        val choices = listOf(.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
-                        prefs.update { it.copy(podcastSpeed = choices[(choices.indexOf(speed) + 1) % choices.size]) }
+                        prefs.update { it.copy(podcastSpeed = app.stratos.play.nextSpeed(speed)) }
                     }
                 } else DeckTab(R.drawable.ic_lyrics, "Lyrics", shell.panel == Panel.Lyrics) { flip(Panel.Lyrics) }
                 DeckTab(R.drawable.ic_queue_music, "Queue", shell.panel == Panel.Queue) { flip(Panel.Queue) }
@@ -600,6 +609,7 @@ private fun Screen() {
     val tape = shell.player.tape.watch(shell.player.tape.value)
     val position = shell.player.position.watch(0L)
     val at = if (now.durationMs > 0) (position / now.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val film = if (chosen == Visual.Cover || chosen == Visual.Bloom) rememberFilm(null, null, track) else null
     val view = LocalView.current
     fun change(by: Int) = prefs.update { it.copy(visual = visualIndex(it.visual + by)) }
     // Says what it's called when it changes, then gets out of the way.
@@ -645,7 +655,7 @@ private fun Screen() {
                                 shape = RoundedCornerShape(18.dp)
                                 clip = true
                             }) {
-                                Art(track.art, Modifier.fillMaxSize())
+                                MovingArt(track.art, film, Modifier.fillMaxSize(), now.playing)
                                 Canvas(Modifier.fillMaxSize()) {
                                     meter.frame
                                     val x = (.5f + sin(meter.time * .42f) * .95f) * size.width
@@ -681,7 +691,13 @@ private fun Screen() {
                         val dots = rememberDots(track.art, cols, rows)
                         val focus = remember(track.id) { Animatable(0f) }
                         LaunchedEffect(track.id, dots != null) { if (dots != null) focus.animateTo(1f, tween(1100, 350)) }
-                        Art(track.art, Modifier.fillMaxSize().graphicsLayer { meter.frame; val s = 1f + meter.level * .03f; scaleX = s; scaleY = s })
+                        MovingArt(track.art, film, Modifier.fillMaxSize().graphicsLayer {
+                            meter.frame
+                            // A cover without a film of its own drifts slowly instead.
+                            val t = meter.time * .11f
+                            val s = (if (film != null) 1f else 1.07f + .05f * sin(t)) + meter.level * .03f; scaleX = s; scaleY = s
+                            if (film == null) { translationX = cos(t * .7f) * size.width * .02f; translationY = sin(t * .9f) * size.height * .02f }
+                        }, now.playing)
                         Canvas(Modifier.fillMaxSize()) {
                             val f = focus.value
                             if (f < 1f) { drawRect(Ink.Glass.copy(alpha = 1f - f)); if (dots != null) lit(dots, fade = 1f - f) }

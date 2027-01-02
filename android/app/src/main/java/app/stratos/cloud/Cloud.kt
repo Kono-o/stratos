@@ -19,6 +19,7 @@ import app.stratos.data.Track
 import app.stratos.source.Http
 import app.stratos.source.HttpError
 import app.stratos.source.get
+import app.stratos.source.await
 import app.stratos.source.flag
 import app.stratos.source.number
 import app.stratos.source.text
@@ -55,7 +56,7 @@ data class SharedList(
 @Serializable
 data class Person(
     val handle: String, val name: String, val bio: String = "", val followers: Int = 0, val following: Int = 0,
-    val isFollowed: Boolean = false, val isMe: Boolean = false, val playlists: List<SharedList> = emptyList(),
+    val face: String = "", val isFollowed: Boolean = false, val isMe: Boolean = false, val playlists: List<SharedList> = emptyList(),
 )
 
 @Serializable data class MusicRef(val kind: String, val id: String, val title: String, val artist: String? = null)
@@ -85,7 +86,7 @@ data class Person(
 /** One unsent change, ready to go. */
 private class Outgoing(val json: JsonElement, val list: PlaylistRow? = null, val saved: SavedRow? = null) { val size = json.toString().length }
 
-class Cloud(private val prefs: Prefs, private val library: () -> Library, private val db: StratosDb, private val scope: CoroutineScope, private val notice: (String) -> Unit = {}) {
+class Cloud(private val prefs: Prefs, private val library: () -> Library, private val db: StratosDb, private val scope: CoroutineScope, private val onLeave: () -> Unit = {}, private val notice: (String) -> Unit = {}) {
     val available = BuildConfig.SITE_URL.isNotEmpty()
     val session get() = prefs.session
 
@@ -99,7 +100,7 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
             Http.json(request.build())
         } catch (e: HttpError) {
             // Expired requests may arrive after a different user signs in.
-            if (e.code == 401 && token != null && session.value?.token == token) {
+            if (e.code == 401 && token != null && !swapping && session.value?.token == token) {
                 // The sign-in ran out or was ended elsewhere. That's no reason to lose anything, least of all unsent changes.
                 clearSession(token, keep = true)
                 notice("You've been signed out. Your library is still on this phone.")
@@ -111,6 +112,8 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
     suspend fun availableName(username: String) = call("GET", "/auth/available/$username")["available"].flag
 
     private val authLock = Mutex()
+    /** A new password ends every sign-in, this one too, a moment before its replacement arrives. */
+    @Volatile private var swapping = false
     private suspend fun clearSession(token: String, keep: Boolean = false) = authLock.withLock {
         if (session.value?.token == token) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
             if (keep) prefs.endSession() else { library().clearAccountData(); prefs.setSession(null) }
@@ -149,13 +152,93 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
         val token = session.value?.token ?: return
         val me = call("GET", "/me")
         authLock.withLock {
-            if (session.value?.token != token) return
+            val before = session.value?.takeIf { it.token == token } ?: return
+            val handle = me["handle"].text ?: return
+            // Renamed here or on another device. History goes on under the new name.
+            if (handle != before.handle) db.dao().historyPosition()?.takeIf { it.owner == before.handle }?.let { db.dao().moveHistory(it.copy(owner = handle)) }
             prefs.setSession(
-                Session(token, me["handle"].text.orEmpty(), me["name"].text.orEmpty(), me["bio"].text.orEmpty(),
-                    me["followers"].number?.toInt() ?: 0, me["following"].number?.toInt() ?: 0),
+                Session(token, handle, me["name"].text.orEmpty(), me["bio"].text.orEmpty(),
+                    me["followers"].number?.toInt() ?: 0, me["following"].number?.toInt() ?: 0, me["face"].text.orEmpty(), me["hasRecoveryCode"].flag),
             )
         }
     }
+
+    /** Sets a new password with a recovery code, which is used up by it. */
+    suspend fun recover(username: String, code: String, password: String) {
+        call("POST", "/auth/recover", buildJsonObject { put("username", username); put("code", code); put("password", password) })
+    }
+
+    /** Makes a code that only this answer holds. An earlier one stops working. */
+    suspend fun newRecoveryCode(): String {
+        val code = call("POST", "/me/recovery-code")["code"].text ?: error("Couldn't make a code. Try again.")
+        session.value?.let { prefs.setSession(it.copy(hasRecoveryCode = true)) }
+        return code
+    }
+
+    suspend fun changePassword(current: String, next: String) = syncLock.withLock {
+        val before = session.value ?: error("Sign in first")
+        swapping = true
+        try {
+            val token = call("POST", "/me/password", buildJsonObject { put("current", current); put("next", next) })["token"].text ?: error("Couldn't change the password. Try again.")
+            authLock.withLock { if (session.value?.token == before.token) prefs.setSession(session.value!!.copy(token = token)) }
+        } finally { swapping = false }
+    }
+
+    suspend fun rename(username: String) {
+        call("POST", "/me/username", buildJsonObject { put("username", username) })
+        refreshMe()
+    }
+
+    suspend fun saveFace(face: String) {
+        call("PUT", "/me/face", buildJsonObject { put("face", face) })
+        session.value?.let { prefs.setSession(it.copy(face = face)) }
+    }
+
+    suspend fun privacy(): Privacy = call("GET", "/me/privacy").read()
+    suspend fun savePrivacy(choice: Privacy) {
+        call("PUT", "/me/privacy", buildJsonObject { put("messages", choice.messages); put("invites", choice.invites); put("listed", choice.listed) })
+    }
+    suspend fun endOtherDevices() = call("DELETE", "/devices/others")["ended"].number?.toInt() ?: 0
+
+    private fun signed(path: String, body: JsonElement? = null, vararg query: Pair<String, String?>): Request {
+        val token = session.value?.token ?: error("Sign in first")
+        return Request.Builder().url(url("${BuildConfig.SITE_URL}/api$path", *query)).header("Authorization", "Bearer $token")
+            .apply { if (body != null) post(body.toString().toRequestBody(JSON)) }.build()
+    }
+
+    /** Writes everything the account holds to [out]. */
+    suspend fun export(out: java.io.OutputStream) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        Http.client.newCall(signed("/me/export")).await().use {
+            if (!it.isSuccessful) throw HttpError(it.code, "Couldn't get your data. Try again later.")
+            it.body.byteStream().copyTo(out)
+        }
+        Unit
+    }
+
+    /** The picture a link would have, as PNG. */
+    suspend fun linkPicture(draft: LinkDraft, shape: String): ByteArray = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        // An ending that isn't finished yet says nothing about the picture.
+        Http.client.newCall(signed("/links/preview", AppJson.encodeToJsonElement(draft.copy(slug = draft.slug?.takeIf { it.length >= 3 && !it.endsWith("-") })), "shape" to shape)).await().use {
+            if (!it.isSuccessful) throw HttpError(it.code, "Couldn't draw the preview")
+            it.body.bytes()
+        }
+    }
+    suspend fun makeLink(draft: LinkDraft): MadeLink {
+        // The server shows the playlist it has, so it has to have this one.
+        if (draft.kind == "playlist" && !draft.target.startsWith("yt:")) sync()
+        return call("POST", "/links", AppJson.encodeToJsonElement(draft)).read()
+    }
+    suspend fun links(): List<MadeLink> = call("GET", "/links").read()
+    suspend fun changeLink(link: MadeLink, draft: LinkDraft, hours: Int?, keepEnd: Boolean): MadeLink = call("PATCH", "/links/${link.slug}", buildJsonObject {
+        draft.slug?.takeIf { it != link.slug }?.let { put("slug", it) }
+        put("look", AppJson.encodeToJsonElement(draft.look)); put("note", draft.note); put("start", draft.start); put("signed", draft.signed)
+        if (!keepEnd) put("hours", hours?.let { kotlinx.serialization.json.JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull)
+    }).read()
+    suspend fun deleteLink(slug: String) { call("DELETE", "/links/$slug") }
+    suspend fun openLink(slug: String): OpenedLink = call("GET", "/links/$slug").read()
+    suspend fun linkPlayed(slug: String) { call("POST", "/links/$slug/played") }
+    /** Joins the room behind an invitation, and answers with its id. */
+    suspend fun joinByLink(slug: String): String = call("POST", "/links/$slug/join")["room"].text ?: error("This invitation has ended")
 
     suspend fun saveProfile(name: String, bio: String) {
         call("PATCH", "/me", buildJsonObject { put("name", name); put("bio", bio) })
@@ -173,12 +256,14 @@ class Cloud(private val prefs: Prefs, private val library: () -> Library, privat
         try { call("POST", "/auth/sign-out") }
         catch (e: java.io.IOException) { if (!force && session.value?.token == token) throw e }
         clearSession(token, keep)
+        onLeave()
     }
 
     suspend fun deleteAccount(password: String) {
         val token = session.value?.token ?: return
         call("POST", "/me/delete", buildJsonObject { put("password", password) })
         clearSession(token)
+        onLeave()
     }
 
     private inline fun <reified T> JsonElement.read(): T = AppJson.decodeFromJsonElement(this)

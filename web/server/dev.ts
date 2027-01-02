@@ -5,7 +5,7 @@ import { extname, join, normalize } from "node:path";
 import { startLocal } from "../test/local.ts";
 
 const TYPES: Record<string, string> = {
-  ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".webp": "image/webp", ".woff2": "font/woff2",
+  ".json": "application/json", ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".webp": "image/webp", ".png": "image/png", ".woff2": "font/woff2",
 };
 const site = join(import.meta.dirname, "../public");
 
@@ -17,10 +17,12 @@ async function page(path: string, status = 200): Promise<Response> {
 }
 
 const app = await startLocal();
+const { pages } = await import("./pages.ts");
 serve({
   fetch: (request: Request) => {
     const { pathname } = new URL(request.url);
-    return pathname.startsWith("/api/") ? app.fetch(request) : page(pathname);
+    if (pathname.startsWith("/api/")) return app.fetch(request);
+    return /^\/(?:(?:s|song|playlist|embed)(?:\/|$)|@)/.test(pathname) ? pages.fetch(request) : page(pathname);
   },
   port: 3000, hostname: "0.0.0.0",
 }, () => console.log("Stratos on http://localhost:3000"));

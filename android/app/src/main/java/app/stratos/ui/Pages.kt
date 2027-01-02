@@ -1,6 +1,5 @@
 package app.stratos.ui
 
-import android.content.Intent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -36,14 +35,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import app.stratos.BuildConfig
 import app.stratos.R
+import app.stratos.cloud.Shareable
 import app.stratos.data.Track
 import app.stratos.data.albumLinks
 import app.stratos.data.smartSections
@@ -84,13 +82,13 @@ private fun Header(title: String, detail: String, by: String? = null, onBy: (() 
 
 /** The case with its disc sliding out of the side. The disc turns while this album plays. */
 @Composable
-private fun OpenCase(art: String?, playing: Boolean, token: String?) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+private fun OpenCase(art: String?, playing: Boolean, token: String?, film: String? = null) = BoxWithConstraints(Modifier.fillMaxWidth()) {
     val case = minOf(maxWidth * .68f, 270.dp); val high = case / 1.055f
     val out = remember { Animatable(0f) }
     LaunchedEffect(Unit) { delay(180); out.animateTo(1f, spring(.62f, 110f)) }
     val meter = rememberMeter(playing)
     Disc(art, Modifier.padding(top = high * .035f).offset { IntOffset(((case - high * .93f) * .6f + (maxWidth - case) * out.value * 1.02f + (case - high * .93f) * .4f * out.value).roundToPx(), 0) }.graphicsLayer { alpha = (out.value * 5f).coerceIn(0f, 1f) }.size(high * .93f)) { meter.frame; meter.time * 120f }
-    JewelCase(art, Modifier.travels(token).width(case))
+    JewelCase(art, Modifier.travels(token).width(case), film)
 }
 
 /** The same row of controls on every album and playlist: keep on the left, play on the right. */
@@ -151,14 +149,11 @@ fun AlbumScreen(id: String, padding: PaddingValues) {
     val album = load.value?.first ?: savedAlbum ?: shell.peek?.takeIf { it.id == id }
     val now = shell.player.now.watch(shell.player.now.value)
 
-    Page(album?.title.orEmpty(), padding) {
+    Page(album?.title.orEmpty(), padding, { if (album != null) ShareKey { Shareable.album(album, tracks) } }) {
         if (album == null) return@Page status(load, shell, key)
         item("header") {
             Header(album.title, listOfNotNull(album.year, if (load is Load.Ready) summary(tracks) else null).joinToString(", "), album.artist, album.artistId?.let { a -> { shell.go(ArtistRoute(a)) } }) {
-                OpenCase(album.art, now.playing && tracks.any { it.id == now.track?.id }, shell.lifted?.takeIf { it.endsWith(" $id") })
-            }
-            if (shell.cloud.session.watch(null) != null) SettingRow(if (album.isPlaylist) "Send playlist" else "Send album") {
-                shell.sheet = Sheet.Send(app.stratos.cloud.MusicRef("album", album.id, album.title))
+                OpenCase(album.art, now.playing && tracks.any { it.id == now.track?.id }, shell.lifted?.takeIf { it.endsWith(" $id") }, rememberFilm(album.title, album.artist))
             }
             if(fallback!=null) Text("Showing saved tracks only",Modifier.padding(Gutter),style=Type.Small)
             val pinned=id in settings.pinnedAlbums
@@ -174,7 +169,7 @@ fun AlbumScreen(id: String, padding: PaddingValues) {
             }
             Controls(tracks, "album:$id", offline=fallback!=null) {
                 IconKey(if (saved) R.drawable.ic_favorite_fill else R.drawable.ic_favorite, if (saved) "Remove from library" else "Add to library", lamp = saved, size = 54.dp) {
-                    shell.act(if (saved) "Removed from your library" else "Added to your library") { shell.library.setSaved(album, !saved) }
+                    shell.keep(album, !saved)
                 }
                 SaveAll(tracks, states.filterValues { it.state == "done" }.keys)
                 IconKey(R.drawable.ic_playlist_add, "Add all to a playlist", size = 54.dp) { shell.sheet = Sheet.AddTo(tracks) }
@@ -223,7 +218,7 @@ fun ArtistScreen(id: String, padding: PaddingValues) {
     var all by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
 
-    Page(page?.artist?.name.orEmpty(), padding) {
+    Page(page?.artist?.name.orEmpty(), padding, { if (page != null) ShareKey { Shareable.artist(page.artist, page.tracks) } }) {
         status(load, shell, key)
         if (page == null) return@Page
         val artist = page.artist
@@ -237,7 +232,7 @@ fun ArtistScreen(id: String, padding: PaddingValues) {
             }
             Controls(page.tracks) {
                 Action(if (saved) "Following" else "Follow", Modifier, if (saved) R.drawable.ic_favorite_fill else R.drawable.ic_favorite, primary = false) {
-                    shell.act { shell.library.setSaved(artist, !saved) }
+                    shell.keep(artist, !saved)
                 }
             }
         }
@@ -277,11 +272,13 @@ fun PlaylistScreen(id: String, padding: PaddingValues) {
     }
     val states = shell.library.keep("downloads") { shell.library.downloads }.watch(null).orEmpty().associateBy { it.trackId }
     val now = shell.player.now.watch(shell.player.now.value)
-    val session = shell.cloud.session.watch(null)
     val playlist = row ?: return Page("", padding) {}
     val sections = remember(playlist.rule) { playlist.rule.smartSections() }
 
-    Page(playlist.name, padding, { if (playlist.isPublic && session != null) ShareButton(id, playlist.name) }) {
+    Page(playlist.name, padding, {
+        ShareKey { Shareable.playlist(id, playlist.name, tracks) }
+        IconKey(R.drawable.ic_more_vert, "More options") { shell.sheet = Sheet.PlaylistMenu(app.stratos.data.PlaylistCard(id, playlist.name, playlist.isPublic, tracks.size, tracks.mapNotNull { it.art }.distinct().take(4))) }
+    }) {
         item("header") {
             Header(playlist.name, "${if (playlist.isPublic) "Public" else "Private"}, ${summary(tracks)}", note = playlist.description, showTitle = playlist.name.length > 22) {
                 MiniDisc(id, playlist.name, null, tracks.mapNotNull { t -> t.art }.distinct().take(4), Modifier.width(262.dp), big = true)
@@ -305,9 +302,6 @@ fun PlaylistScreen(id: String, padding: PaddingValues) {
             val ready = tracks.filter { states[it.id]?.state == "done" }
             if (ready.isNotEmpty()) SettingRow("Play offline copies", "${ready.size} of ${tracks.size} songs · No audio streaming", icon = R.drawable.ic_download_done) {
                 shell.player.play(ready, offline = true, collectionId = "playlist:$id", playAll = true)
-            }
-            if (session != null && playlist.isPublic) SettingRow("Send playlist") {
-                shell.sheet = Sheet.Send(app.stratos.cloud.MusicRef("playlist", id, playlist.name))
             }
             Controls(tracks, "playlist:$id") {
                 IconKey(R.drawable.ic_edit, "Edit playlist", size = 54.dp) { shell.sheet = Sheet.EditPlaylist(id) }
@@ -359,15 +353,6 @@ fun PlaylistScreen(id: String, padding: PaddingValues) {
     }
 }
 
-@Composable
-private fun ShareButton(id: String, name: String) {
-    val context = LocalContext.current
-    IconKey(R.drawable.ic_share, "Share playlist") {
-        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "$name on Stratos\n${BuildConfig.SITE_URL}/playlist?id=$id")
-        context.startActivity(Intent.createChooser(send, null))
-    }
-}
-
 /** Someone else's public playlist. */
 @Composable
 fun SharedScreen(id: String, padding: PaddingValues) {
@@ -376,7 +361,7 @@ fun SharedScreen(id: String, padding: PaddingValues) {
     val load = load(key, 60_000) { shell.cloud.sharedList(id) }
     val list = load.value
     val now = shell.player.now.watch(shell.player.now.value)
-    Page(list?.name.orEmpty(), padding, { if (list != null) ShareButton(id, list.name) }) {
+    Page(list?.name.orEmpty(), padding, { if (list != null) ShareKey { Shareable.playlist(id, list.name, list.tracks) } }) {
         status(load, shell, key)
         if (list == null) return@Page
         // Files on their phone or private server can't be reached from here.

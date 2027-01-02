@@ -9,7 +9,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 
-@Serializable data class Session(val token: String, val handle: String, val name: String, val bio: String = "", val followers: Int = 0, val following: Int = 0)
+@Serializable data class Session(val token: String, val handle: String, val name: String, val bio: String = "", val followers: Int = 0, val following: Int = 0,
+    /** What draws this person's pattern, once they asked for another one than their name gives. */
+    val face: String = "",
+    /** Null until the server has said. */
+    val hasRecoveryCode: Boolean? = null)
 @Serializable data class SavedQueue(val tracks: List<Track>, val index: Int, val positionMs: Long,
     val originalPositions: List<Int>? = null,
     val pins: Set<Int> = emptySet(),
@@ -47,6 +51,21 @@ data class Settings(
     /** Surfaces catch the light as the phone moves. */
     val tilt: Boolean = true,
     val haptics: Boolean = true,
+    /** Covers that move, where an album has one: "wifi", "always" or "off". */
+    val movingCovers: String = "wifi",
+    /** Smaller covers on mobile data. */
+    val smallCovers: Boolean = false,
+    /** How the last shared link looked, so the next one starts there. */
+    val linkStyle: String = "case",
+    val linkPaper: String = "black",
+    val linkSigned: Boolean = true,
+    /** Parts of Home, in the order chosen, and the ones left out. */
+    val homeOrder: List<String> = emptyList(),
+    val homeHidden: Set<String> = emptySet(),
+    /** The tab the app opens on: "home", "search", "library" or "profile". */
+    val startTab: String = "home",
+    /** Keeps the screen from sleeping while the player is open and music is on. */
+    val stayAwake: Boolean = false,
     val welcomed: Boolean = false,
     val welcomeStep: Int = 0,
     val detailedHistory: Boolean = true,

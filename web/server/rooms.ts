@@ -1,6 +1,7 @@
 import {rule} from "./rules.ts";
 import { z } from "zod";
 import { HTTPException } from "hono/http-exception";
+import { reachable } from "./account.ts";
 import { query } from "./db.ts";
 
 const video = z.string().regex(/^yt:[\w-]{11}$/);
@@ -195,6 +196,7 @@ export async function updateRoom(uid:string,id:string,e:z.infer<typeof editRoom>
           (blocker=u.id and blocked=any($2::text[])) or (blocked=u.id and blocker=any($2::text[])))`,
           [e.member.toLowerCase(),[uid,...Object.keys(members)]]);
       if(!person || person.id===uid || members[person.id]) throw invalid();
+      await reachable(uid,person.id,"invites");
       members[person.id]={handle:person.username,accepted:false,editor:false};
       break;
     }

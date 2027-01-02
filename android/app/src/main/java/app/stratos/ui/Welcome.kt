@@ -74,14 +74,14 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 
-private const val STEPS = 4
-
-/** First run: start it, colour it, tell it what you like, bring what you have. */
+/** First run: start it, colour it, tell it what you like, make it yours. */
 @Composable
 fun Welcome() {
     val shell = LocalShell.current
     val prefs = shell.graph.prefs
-    var step by rememberSaveable { mutableIntStateOf(prefs.settings.value.welcomeStep.coerceIn(0, STEPS - 1)) }
+    // Seeing the introduction again doesn't ask for an account you already have.
+    val steps = rememberSaveable { if (shell.graph.needsAccount) 4 else 3 }
+    var step by rememberSaveable { mutableIntStateOf(prefs.settings.value.welcomeStep.coerceIn(0, steps - 1)) }
     androidx.compose.runtime.LaunchedEffect(step) {
         prefs.update { if (it.welcomed) it else it.copy(welcomeStep = step) }
     }
@@ -99,19 +99,15 @@ fun Welcome() {
                     ModePicker(Modifier.padding(top = 18.dp, bottom = 20.dp))
                     Colours()
                 }
-                2 -> Genres { step = 3 }
-                else -> Step("Keep your library in sync", "Sign in to sync your favourites, or start listening without an account.", "Continue without an account", ::finish) {
-                    Panel {
-                        SettingRow("Import audio files", "Choose songs from this device", icon = R.drawable.ic_add) { finish(); shell.importFiles() }
-                        SettingRow("Create account", "Choose a username and password", icon = R.drawable.ic_person) { finish(); shell.go(AuthRoute(true)) }
-                        SettingRow("Sign in", "Restore your playlists and favourites", icon = R.drawable.ic_person) { finish(); shell.go(AuthRoute(false)) }
-                    }
+                2 -> Genres(steps == 3) { if (steps == 3) finish() else step = 3 }
+                else -> Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 54.dp).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+                    AccountForm("Your library follows you to every phone, and you can share playlists with friends.", ::finish)
                 }
             }
         }
         // How far along you are
         if (step > 0) Row(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = Gutter, vertical = 14.dp).fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-            for (i in 1 until STEPS) {
+            for (i in 1 until steps) {
                 val lit by animateFloatAsState(if (i <= step) 1f else 0f, tween(300), label = "step")
                 Canvas(Modifier.weight(1f).height(3.dp)) {
                     drawRoundRect(Ink.Faint.copy(alpha = .28f), cornerRadius = CornerRadius.Zero)
@@ -203,12 +199,12 @@ private fun Step(title: String, body: String, next: String, onNext: () -> Unit, 
     }
 
 @Composable
-private fun Genres(onNext: () -> Unit) {
+private fun Genres(last: Boolean, onNext: () -> Unit) {
     val shell = LocalShell.current
     val prefs = shell.graph.prefs
     val chosen = prefs.settings.watch(prefs.settings.value).tastes
     val covers = genreCovers()
-    Step("What do you like?", "Pick a few and Home will start with them.", if (chosen.isEmpty()) "Skip for now" else "Next", onNext) {
+    Step("What do you like?", "Pick a few and Home will start with them.", if (last) "Start listening" else if (chosen.isEmpty()) "Skip for now" else "Next", onNext) {
         Column(Modifier.padding(horizontal = Gutter - 4.dp), Arrangement.spacedBy(10.dp)) {
             YouTube.genres.chunked(3).forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -229,6 +225,6 @@ private fun Genres(onNext: () -> Unit) {
 @Composable
 fun genreCovers(): Map<String, String?> {
     val shell = LocalShell.current
-    val covers = load("albums") { shell.catalog.newAlbums() }.value.orEmpty().mapNotNull { it.art }
+    val covers = load("popular:${country()}") { shell.catalog.popularAlbums(country()) }.value.orEmpty().mapNotNull { it.art }
     return YouTube.genres.zip(covers).toMap()
 }

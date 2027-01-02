@@ -269,6 +269,7 @@ class Library(private val context: Context, private val db: StratosDb, private v
         return if (safe.isEmpty()) emptyList() else dao.searchLibrary("%$safe%").tracks()
     }
 
+    fun liked(id: String): Flow<Boolean> = dao.isSaved(KIND_TRACK, id).distinctUntilChanged()
     suspend fun setLiked(track: Track, on: Boolean) {
         // A listing may predate a lookup, so the stored copy can be the fuller one.
         val known = if (on) dao.track(track.id)?.let(::decodeTrack) else null
@@ -388,6 +389,8 @@ class Library(private val context: Context, private val db: StratosDb, private v
 
     /** What a deleted playlist needs to come back. */
     class Deleted internal constructor(internal val row: PlaylistRow, internal val tracks: List<String>, internal val parents: List<String>) { val name get() = row.name }
+
+    suspend fun hasPlaylist(id: String) = dao.allPlaylists().any { it.id == id && !it.deleted }
 
     suspend fun restorePlaylist(old: Deleted) {
         db.withTransaction {

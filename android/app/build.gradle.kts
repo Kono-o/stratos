@@ -29,6 +29,8 @@ android {
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
         versionName = System.getenv("VERSION_NAME") ?: "0.0.1"
         buildConfigField("String", "SITE_URL", "\"${setting("SITE_URL")}\"")
+        // Links to the site open in the app. A build without one gets a name that can't exist.
+        manifestPlaceholders["siteHost"] = setting("SITE_URL").substringAfter("://").substringBefore('/').substringBefore(':').ifEmpty { "stratos.invalid" }
         buildConfigField("String", "REPO", "\"${setting("REPO")}\"")
     }
 
@@ -74,6 +76,7 @@ dependencies {
     implementation(libs.core.ktx)
     implementation(libs.work.runtime)
     implementation(libs.media3.exoplayer)
+    implementation(libs.media3.hls)
     implementation("com.atilika.kuromoji:kuromoji-ipadic:0.9.0")
     implementation(libs.media3.session)
     implementation(libs.media3.okhttp)

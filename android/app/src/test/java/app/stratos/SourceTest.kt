@@ -295,7 +295,8 @@ class SourceTest {
         assertTrue("too many" in YouTube.httpMessage(429))
         assertTrue("trouble" in YouTube.httpMessage(503))
         assertTrue("find" in YouTube.httpMessage(404))
-        assertTrue("403" in YouTube.httpMessage(403))
+        assertTrue("another network" in YouTube.httpMessage(403))
+        assertTrue("451" in YouTube.httpMessage(451))
     }
 
     @Test fun `youtube titles lose upload clutter but not the song`() {

@@ -5,7 +5,12 @@ import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { auth, HANDLE, RESERVED } from "./auth.ts";
+import { everything, held, newRecoveryCode, PASSWORD, reachable, recover, rename } from "./account.ts";
 import { pool, query } from "./db.ts";
+import { address, limit } from "./limits.ts";
+import { card, SHAPES, type Shape } from "./card.ts";
+import { byLink, changeLink, counted, draft as draftLink, dropLink, editLink, join as joinRoom, makeLink, myLinks, newLink, resolve } from "./links.ts";
+import { oembed } from "./pages.ts";
 
 type User = { id: string; name: string; username?: string | null; bio?: string | null };
 type Env = { Variables: { me: User | null; sessionId: string } };
@@ -52,7 +57,7 @@ const sync = z.object({
   })).max(5000).default([]),
 });
 
-const PERSON = `u.id, u.username as handle, u.name, coalesce(u.bio, '') as bio,
+const PERSON = `u.id, u.username as handle, u.name, coalesce(u.bio, '') as bio, coalesce(u.face, '') as face,
   (select count(*)::int from follows where followee = u.id) as followers,
   (select count(*)::int from follows where follower = u.id) as following,
   exists(select 1 from follows where follower = $1 and followee = u.id) as "isFollowed"`;
@@ -107,7 +112,7 @@ app.get("/account-version", async c => {
 app.get("/auth/available/:handle", async c => {
   const handle = c.req.param("handle").toLowerCase();
   const available = HANDLE.test(handle) && !RESERVED.has(handle) &&
-    !(await query('select 1 from "user" where username = $1', [handle])).length;
+    !(await query(`select 1 from "user" where username = $1 union all ${held}`, [handle])).length;
   c.header("Cache-Control", "no-store");
   return c.json({ available });
 });
@@ -120,6 +125,7 @@ for (const action of ["sign-up", "sign-in"]) {
     const creating = action === "sign-up";
     if (creating && (RESERVED.has(username) || password.length < 8))
       throw new HTTPException(400, { message: RESERVED.has(username) ? "Choose another username" : "Use at least 8 characters" });
+    if (creating && (await query(held, [username])).length) throw new HTTPException(409, { message: "That username is taken" });
     const url = new URL(c.req.url);
     if (creating) url.pathname = "/api/auth/sign-up/email";
     const headers = new Headers(c.req.raw.headers);
@@ -129,11 +135,18 @@ for (const action of ["sign-up", "sign-in"]) {
     const response = await auth.handler(new Request(url, { method: "POST", headers, body: JSON.stringify(data) }));
     if (!response.ok) return response;
     const result = await response.json() as { token?: string; user?: User };
+    if (creating && result.token) await query("delete from old_handles where handle = $1", [username]);
     if (!result.token || !result.user) throw new HTTPException(409, { message: "Username unavailable. Try signing in." });
     c.header("Cache-Control", "no-store");
     return c.json({ token: result.token, user: { name: result.user.name, username: result.user.username } });
   });
 }
+app.post("/auth/recover", async c => {
+  const body = await read(c.req.raw, credentials.extend({ code: z.string().trim().min(8, "Enter your whole recovery code").max(80), password: z.string().min(8, PASSWORD).max(128, PASSWORD) }));
+  await recover(c.req.raw, body.username, body.code, body.password);
+  c.header("Cache-Control", "no-store");
+  return c.json({ ok: true });
+});
 app.post("/auth/sign-out", c => auth.handler(c.req.raw));
 app.all("/auth/*", c => c.json({ message: "Update Stratos to use username sign-in" }, 410));
 
@@ -147,7 +160,9 @@ app.use("*", async (c, next) => {
 // Public pages. A signed-in viewer also gets their follow state and blocks applied.
 const viewer = (me: User | null) => me?.id ?? "";
 async function person(me: User | null, handle: string) {
-  const [found] = await query(`select ${PERSON} from "user" u where u.username = $2 and ${VISIBLE}`, [viewer(me), handle.toLowerCase()]);
+  const [found] = await query(`select ${PERSON} from "user" u
+    where (u.username = $2 or u.id = (select user_id from old_handles where handle = $2)) and ${VISIBLE}
+    order by u.username = $2 desc limit 1`, [viewer(me), handle.toLowerCase()]);
   if (!found) throw new HTTPException(404, { message: "That profile isn't available" });
   return found;
 }
@@ -169,6 +184,33 @@ app.get("/playlists/:id", async (c) => {
      where p.id = $2 and not p.deleted and (p.user_id = $1 or (p.is_public and ${VISIBLE}))`, [viewer(c.get("me")), key.data]) : [];
   if (!found) throw new HTTPException(404, { message: "This playlist is private or no longer exists" });
   return c.json(found);
+});
+
+const shapeOf = (value: unknown): Shape => typeof value === "string" && Object.hasOwn(SHAPES, value) ? value as Shape : "wide";
+app.get("/og/*", async (c) => {
+  const path = new URL(c.req.url).pathname.replace(/^\/api\/og/, "").replace(/\.png$/, "");
+  const shown = await resolve(path);
+  if (!shown) throw new HTTPException(404, { message: "Nothing to show" });
+  const { png, whole } = await card(shown, shapeOf(c.req.query("shape")));
+  // A card whose cover didn't load is only kept for a moment. Its address changes when the link does.
+  return c.body(png, 200, { "Content-Type": "image/png", "Cache-Control": whole ? "public, max-age=3600, s-maxage=86400" : "public, max-age=60, s-maxage=60" });
+});
+app.get("/oembed", oembed);
+
+app.get("/links/:slug", async (c) => {
+  const found = await byLink(c.req.param("slug"));
+  const me = c.get("me");
+  if (!found || me && (await query("select 1 from blocks where (blocker = $1 and blocked = $2) or (blocker = $2 and blocked = $1)", [me.id, found.row.user_id])).length)
+    throw new HTTPException(404, { message: "This link has ended or never existed" });
+  if (me?.id !== found.row.user_id) await counted(found.row.slug, "views");
+  c.header("Cache-Control", "no-store");
+  return c.json({ ...found.shown, lists: undefined });
+});
+app.post("/links/:slug/played", async (c) => {
+  const slug = c.req.param("slug").toLowerCase();
+  await limit(`played:${slug}:${address(c.req.raw.headers)}`, 5, 3600);
+  await counted(slug, "plays");
+  return c.json({ ok: true });
 });
 
 const signedIn = new Hono<{ Variables: { me: User; sessionId:string } }>();
@@ -225,6 +267,10 @@ signedIn.get("/devices", async c=>{
   return c.json(rows);
 });
 signedIn.delete("/devices/:id",async c=>{
+  if(c.req.param("id")==="others") {
+    const ended=await query(`delete from "session" where "userId"=$1 and id<>$2 returning id`,[c.get("me").id,c.get("sessionId")]);
+    return c.json({ended:ended.length});
+  }
   const rows=await query(`delete from "session" where "userId"=$1 and id=$2 and id<>$3 returning id`,
     [c.get("me").id,c.req.param("id"),c.get("sessionId")]);
   if(!rows.length) throw new HTTPException(404,{message:"Other session unavailable"});
@@ -280,6 +326,7 @@ signedIn.get("/rooms/:id",async c=>c.json(roomView(await roomFor(c.get("me").id,
 signedIn.post("/rooms",async c=>{
   const me=c.get("me"), input=await read(c.req.raw,createRoom);
   const guest=input.guest ? await person(me,input.guest) : null;
+  if(guest) await reachable(me.id,guest.id,"invites");
   return c.json(await openRoom(me.id,guest?.id??null,input));
 });
 signedIn.post("/rooms/:id",async c=>c.json(await updateRoom(c.get("me").id,c.req.param("id"),await read(c.req.raw,editRoom))));
@@ -337,6 +384,7 @@ signedIn.post("/messages/:handle", async c => {
   const me = c.get("me");
   const peer = await person(me, c.req.param("handle"));
   if (peer.id === me.id) throw new HTTPException(400, { message: "Choose another person" });
+  await reachable(me.id, peer.id, "messages");
   const item = await read(c.req.raw, draft);
   const ref = item.attachment;
   if (ref?.kind === "playlist" && !(await query(
@@ -358,8 +406,73 @@ signedIn.post("/messages/:handle", async c => {
 
 signedIn.get("/me", async (c) => {
   const me = c.get("me");
-  const [profile] = await query(`select ${PERSON} from "user" u where u.id = $1`, [me.id]);
+  const [profile] = await query(`select ${PERSON}, exists(select 1 from recovery_codes where user_id = u.id) as "hasRecoveryCode"
+    from "user" u where u.id = $1`, [me.id]);
   return c.json(profile);
+});
+
+signedIn.post("/me/recovery-code", async (c) => {
+  c.header("Cache-Control", "no-store");
+  return c.json({ code: await newRecoveryCode(c.get("me").id) });
+});
+
+signedIn.put("/me/face", async (c) => {
+  const { face } = await read(c.req.raw, z.strictObject({ face: z.string().regex(/^[a-z0-9]{0,16}$/) }));
+  await query(`update "user" set face = $2, "updatedAt" = now() where id = $1`, [c.get("me").id, face]);
+  return c.json({ ok: true });
+});
+
+signedIn.post("/me/username", async (c) => {
+  const me = c.get("me");
+  const { username } = await read(c.req.raw, z.strictObject({ username: z.string().trim().toLowerCase() }));
+  await rename(me.id, me.username!, username);
+  return c.json({ username });
+});
+
+signedIn.post("/me/password", async (c) => {
+  const me = c.get("me");
+  const body = await read(c.req.raw, z.strictObject({ current: z.string().min(1).max(128), next: z.string().min(8, PASSWORD).max(128, PASSWORD) }));
+  if (body.current === body.next) throw new HTTPException(400, { message: "That is already your password" });
+  await limit(`password:${me.id}`, 10, 3600);
+  const changed = await auth.api.changePassword({
+    body: { currentPassword: body.current, newPassword: body.next, revokeOtherSessions: true }, headers: c.req.raw.headers,
+  }).catch(() => null);
+  if (!changed?.token) throw new HTTPException(403, { message: "Your current password isn't right" });
+  c.header("Cache-Control", "no-store");
+  return c.json({ token: changed.token });
+});
+
+signedIn.get("/links", async (c) => c.json(await myLinks(c.get("me").id)));
+signedIn.post("/links", async (c) => c.json(await makeLink(c.get("me").id, await read(c.req.raw, newLink))));
+/** The picture a link would have, while it's still being put together. */
+signedIn.post("/links/preview", async (c) => {
+  const me = c.get("me");
+  await limit(`preview:${me.id}`, 600, 3600);
+  const { png } = await card(await draftLink(me.id, { handle: me.username!, name: me.name }, await read(c.req.raw, newLink)), shapeOf(c.req.query("shape")));
+  return c.body(png, 200, { "Content-Type": "image/png", "Cache-Control": "no-store" });
+});
+signedIn.post("/links/:slug/join", async (c) => c.json(await joinRoom(c.get("me").id, c.get("me").username!, c.req.param("slug"))));
+signedIn.patch("/links/:slug", async (c) => c.json(await changeLink(c.get("me").id, c.req.param("slug").toLowerCase(), await read(c.req.raw, editLink))));
+signedIn.delete("/links/:slug", async (c) => {
+  await dropLink(c.get("me").id, c.req.param("slug").toLowerCase());
+  return c.json({ ok: true });
+});
+
+const reach = z.enum(["everyone", "following", "nobody"]);
+signedIn.get("/me/privacy", async (c) => {
+  const [row] = await query("select messages, invites, listed from privacy where user_id = $1", [c.get("me").id]);
+  return c.json(row ?? { messages: "everyone", invites: "everyone", listed: true });
+});
+signedIn.put("/me/privacy", async (c) => {
+  const body = await read(c.req.raw, z.strictObject({ messages: reach, invites: reach, listed: z.boolean() }));
+  await query(`insert into privacy (user_id, messages, invites, listed) values ($1, $2, $3, $4)
+    on conflict (user_id) do update set messages = $2, invites = $3, listed = $4`, [c.get("me").id, body.messages, body.invites, body.listed]);
+  return c.json({ ok: true });
+});
+
+signedIn.get("/me/export", async (c) => {
+  await limit(`export:${c.get("me").id}`, 10, 3600);
+  return new Response(everything(c.get("me").id), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 });
 
 signedIn.patch("/me", async (c) => {
@@ -382,7 +495,7 @@ signedIn.get("/people", async (c) => {
   const q = (c.req.query("q") ?? "").trim().replace(/[\\%_]/g, "\\$&");
   if (q.length < 2) return c.json([]);
   return c.json((await query(
-    `select ${PERSON} from "user" u where ${VISIBLE} and u.id <> $1 and (u.username ilike $2 || '%' or u.name ilike '%' || $2 || '%')
+    `select ${PERSON} from "user" u where ${VISIBLE} and u.id <> $1 and (u.username = lower($2) or not exists (select 1 from privacy where user_id = u.id and not listed)) and (u.username ilike $2 || '%' or u.name ilike '%' || $2 || '%')
      order by (u.username = lower($2)) desc, followers desc limit 20`, [c.get("me").id, q])).map(({ id: _, ...p }) => p));
 });
 

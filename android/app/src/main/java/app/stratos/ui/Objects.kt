@@ -24,6 +24,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
@@ -87,7 +88,7 @@ import kotlin.math.max
 
 /** An album: a CD in a slim clear case, hinged on the left. Give it a width; the case keeps its shape. */
 @Composable
-fun JewelCase(art: String?, modifier: Modifier = Modifier) = Row(
+fun JewelCase(art: String?, modifier: Modifier = Modifier, film: String? = null) = Row(
     modifier.aspectRatio(1.055f).drawBehind { shadow(Rect(Offset.Zero, size), Corner.Art.toPx(), 8.dp.toPx(), 4.dp.toPx(), .2f) }
         .clip(RoundedCornerShape(Corner.Art)).background(Color(0xFF101115)).drawWithContent {
             drawContent()
@@ -99,7 +100,7 @@ fun JewelCase(art: String?, modifier: Modifier = Modifier) = Row(
         },
 ) {
     Box(Modifier.fillMaxHeight().weight(.055f))
-    Art(art, Modifier.fillMaxHeight().weight(1f))
+    MovingArt(art, film, Modifier.fillMaxHeight().weight(1f))
 }
 
 private val pearl = listOf(0x00FFFFFF, 0x38FFFFFF, 0x2468E0FF, 0x2AFF8AD8, 0x0AFFFFFF, 0x00FFFFFF, 0x30FFFFFF, 0x20FFE28A, 0x207DFFC8, 0x0AFFFFFF, 0x00FFFFFF).map { Color(it) }
@@ -140,7 +141,7 @@ fun shell(id: String): Color {
 
 /** A playlist: a MiniDisc in tinted clear plastic, named on its own label. */
 @Composable
-fun MiniDisc(id: String, name: String, detail: String?, covers: List<String>, modifier: Modifier = Modifier, big: Boolean = false) {
+fun MiniDisc(id: String, name: String, detail: String?, covers: List<String>, modifier: Modifier = Modifier, big: Boolean = false, onMore: (() -> Unit)? = null) {
     val tint = shell(id)
     val round = if (big) 8.dp else 5.dp
     Column(
@@ -165,9 +166,11 @@ fun MiniDisc(id: String, name: String, detail: String?, covers: List<String>, mo
                 for (i in 0..3) drawRect(Color.Black.copy(alpha = .25f), Offset(size.width * .22f, size.height * (.76f + i * .045f)), Size(size.width * .56f, 1.dp.toPx()))
             }
         }
-        Column(Modifier.padding(top = if (big) 9.dp else 5.dp).fillMaxWidth().clip(RoundedCornerShape(Corner.Art)).background(Color(0xFFEFF4F4)).padding(horizontal = if (big) 11.dp else 7.dp, vertical = if (big) 8.dp else 5.dp)) {
+        Row(Modifier.padding(top = if (big) 9.dp else 5.dp).fillMaxWidth().clip(RoundedCornerShape(Corner.Art)).background(Color(0xFFEFF4F4)), verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f).padding(horizontal = if (big) 11.dp else 7.dp, vertical = if (big) 8.dp else 5.dp)) {
             Text(name, color = Color(0xFF060707), style = if (big) Type.Section else Type.Tile, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (detail != null) Text(detail, color = Color(0xFF465153), style = if (big) Type.Small else Type.Small.copy(fontSize = Type.Small.fontSize * .88f, lineHeight = Type.Small.lineHeight * .86f), maxLines = 1)
+        }
+            if (onMore != null) IconButton(R.drawable.ic_more_vert, "Options for $name", Modifier.size(38.dp, 40.dp), Color(0xFF465153), 18.dp, onClick = onMore)
         }
     }
 }
@@ -176,8 +179,9 @@ fun MiniDisc(id: String, name: String, detail: String?, covers: List<String>, mo
  * An album lying flat in a stack. Its title is on the edge facing you, and you see over the top of the ones below
  * your eye and under the ones above it, so the stack turns as you scroll.
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun Slab(title: String, artist: String, art: String?, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun Slab(title: String, artist: String, art: String?, modifier: Modifier = Modifier, onHold: (() -> Unit)? = null, onClick: () -> Unit) {
     val touch = remember { MutableInteractionSource() }
     val held by touch.collectIsPressedAsState()
     val near by animateFloatAsState(if (held) 1f else 0f, spring(.45f, 600f), label = "near")
@@ -193,7 +197,7 @@ fun Slab(title: String, artist: String, art: String?, modifier: Modifier = Modif
     val front = 46.dp
     Box(
         modifier.fillMaxWidth().height(86.dp).onGloballyPositioned { middle = it.positionInWindow().y + it.size.height / 2f }
-            .graphicsLayer { val s = 1 + near * .025f; scaleX = s; scaleY = s }.clickable(touch, null, onClickLabel = "Open album", onClick = onClick).drawBehind {
+            .graphicsLayer { val s = 1 + near * .025f; scaleX = s; scaleY = s }.combinedClickable(touch, null, onLongClick = onHold, onLongClickLabel = "Options".takeIf { onHold != null }, onClickLabel = "Open album", onClick = onClick).drawBehind {
                 val e = look(); val f = front.toPx(); val room = size.height - f
                 val y = room / 2 * (1 + e); val deep = room * abs(e) * .96f; val inset = size.width * .085f
                 if (deep > 1f) {

@@ -70,12 +70,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,7 +86,10 @@ import androidx.compose.ui.unit.dp
 import app.stratos.R
 import app.stratos.StratosApp
 import app.stratos.data.Track
+import app.stratos.source.CoverArt
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
 import kotlin.math.abs
 import kotlinx.coroutines.launch
@@ -119,7 +124,11 @@ fun Art(address: String?, modifier: Modifier = Modifier, filter: ColorFilter? = 
         if (source != null) {
             val context = LocalContext.current
             // Whatever size is already in memory stands in while a sharper one loads, so covers never blink.
-            val request = remember(source) { ImageRequest.Builder(context).data(source).placeholderMemoryCacheKey(source).memoryCacheKey(source).build() }
+            val request = remember(source) {
+                val memory = SingletonImageLoader.get(context).memoryCache
+                val near = (CoverArt.all(source) + source).firstOrNull { memory?.get(MemoryCache.Key(it)) != null }
+                ImageRequest.Builder(context).data(source).placeholderMemoryCacheKey(near).build()
+            }
             AsyncImage(request, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, colorFilter = filter)
         }
     }
@@ -172,25 +181,27 @@ fun <T> Shelf(items: List<T>, key: (T) -> Any, gap: Dp = 14.dp, trailing: (@Comp
 }
 
 /** Gives under your finger and springs back. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Modifier.presses(onClick: () -> Unit): Modifier {
+fun Modifier.presses(onHold: (() -> Unit)? = null, onClick: () -> Unit): Modifier {
     val touch = remember { MutableInteractionSource() }
     val held by touch.collectIsPressedAsState()
     val press by animateFloatAsState(if (held) 1f else 0f, spring(.42f, 500f), label = "press")
     Click(held)
-    return this.graphicsLayer { val s = 1 - press * .05f; scaleX = s; scaleY = s; rotationZ = -press * 1.2f }.clickable(touch, null, onClick = onClick)
+    return this.graphicsLayer { val s = 1 - press * .05f; scaleX = s; scaleY = s; rotationZ = -press * 1.2f }.combinedClickable(touch, null, onLongClick = onHold, onLongClickLabel = "Options".takeIf { onHold != null }, onClick = onClick)
 }
 
 /** Something you can pick up, with its name underneath. It tips towards your finger. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Card(title: String, subtitle: String?, width: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, art: @Composable (Modifier) -> Unit) {
+fun Card(title: String, subtitle: String?, width: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, onHold: (() -> Unit)? = null, art: @Composable (Modifier) -> Unit) {
     val touch = remember { MutableInteractionSource() }
     val held by touch.collectIsPressedAsState()
     val lift by animateFloatAsState(if (held) 1f else 0f, spring(.42f, 500f), label = "lift")
     var side by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(touch) { touch.interactions.collect { if (it is PressInteraction.Press) side = it.pressPosition.x } }
     Click(held)
-    Column(modifier.then(if (width > 0.dp) Modifier.width(width) else Modifier).clickable(touch, null, onClick = onClick)) {
+    Column(modifier.then(if (width > 0.dp) Modifier.width(width) else Modifier).combinedClickable(touch, null, onLongClick = onHold, onLongClickLabel = "Options".takeIf { onHold != null }, onClick = onClick)) {
         art(Modifier.fillMaxWidth().graphicsLayer { cameraDistance = 10f * density; rotationY = lift * ((side / size.width) - .5f).coerceIn(-.5f, .5f) * 26f; rotationX = lift * 7f; scaleX = 1 - lift * .05f; scaleY = 1 - lift * .05f })
         Text(title, Modifier.padding(top = 11.dp), style = Type.Row, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (subtitle != null) Text(subtitle, Modifier.padding(top = 1.dp), Ink.Soft, style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -198,8 +209,9 @@ fun Card(title: String, subtitle: String?, width: Dp, onClick: () -> Unit, modif
 }
 
 /** Artists are shown on glass, drawn in light, so they never read as another album. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Portrait(name: String, art: String?, modifier: Modifier = Modifier, cols: Int = 40, rows: Int = 48, onClick: () -> Unit) = Column(modifier.clickable(onClickLabel = "Open artist", onClick = onClick)) {
+fun Portrait(name: String, art: String?, modifier: Modifier = Modifier, cols: Int = 40, rows: Int = 48, onHold: (() -> Unit)? = null, onClick: () -> Unit) = Column(modifier.combinedClickable(onLongClick = onHold, onLongClickLabel = "Options".takeIf { onHold != null }, onClickLabel = "Open artist", onClick = onClick)) {
     Glass(Modifier.fillMaxWidth().aspectRatio(cols / rows.toFloat())) { DotPicture(art, cols, rows, Modifier.fillMaxSize(), name) }
     Text(name, Modifier.padding(top = 9.dp, start = 2.dp), style = Type.Tab, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
@@ -258,7 +270,11 @@ fun Tabs(tabs: List<String>, selected: Int, modifier: Modifier = Modifier, onSel
         launch { wide.animateTo(spot.second, spring(.8f, 300f)) }
         scroll.animateScrollTo((spot.first - 40).toInt().coerceAtLeast(0))
     }
+    val ruler = rememberTextMeasurer(); val density = LocalDensity.current
     BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = Gutter - 4.dp).well(Corner.Panel).clip(RoundedCornerShape(Corner.Panel))) {
+        // Equal shares look best, but never at the cost of cutting a word off.
+        val share = (maxWidth - 8.dp) / tabs.size
+        val even = tabs.size <= 4 && remember(tabs, share, density) { tabs.all { with(density) { ruler.measure(it, Type.Tab, maxLines = 1).size.width.toDp() } + 22.dp <= share } }
         Row(
             Modifier.horizontalScroll(scroll).widthIn(min = maxWidth).height(50.dp).padding(4.dp).drawBehind { if (wide.value > 0) keycap(0f, Corner.Key.toPx(), on = .8f, area = Rect(Offset(at.value, 0f), Size(wide.value, size.height))) },
             Arrangement.SpaceBetween, Alignment.CenterVertically,
@@ -268,7 +284,7 @@ fun Tabs(tabs: List<String>, selected: Int, modifier: Modifier = Modifier, onSel
                 Click(touch.collectIsPressedAsState().value)
                 val tint by animateColorAsState(if (i == selected) Ink.Text else Ink.Soft, label = "tint")
                 Box(
-                    Modifier.fillMaxHeight().onPlaced { spots[i] = it.positionInParent().x to it.size.width.toFloat() }.then(if (tabs.size <= 4) Modifier.weight(1f, false).fillMaxWidth() else Modifier)
+                    Modifier.fillMaxHeight().onPlaced { spots[i] = it.positionInParent().x to it.size.width.toFloat() }.then(if (even) Modifier.width(share) else Modifier)
                         .selectable(i == selected, touch, null, role = Role.Tab) { onSelect(i) }.padding(horizontal = 11.dp),
                     Alignment.Center,
                 ) { Text(tab, color = tint, style = Type.Tab, maxLines = 1) }

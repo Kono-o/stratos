@@ -15,7 +15,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
+import androidx.navigation.toRoute
 import app.stratos.Graph
 import app.stratos.data.Album
 import app.stratos.data.Track
@@ -34,7 +36,10 @@ import kotlinx.serialization.Serializable
 @Serializable object SettingsRoute
 @Serializable data class ShowRoute(val id:String,val name:String)
 @Serializable object ReleasesRoute
-@Serializable object RoomsRoute
+@Serializable data class RoomsRoute(val room: String = "")
+@Serializable data class LinkRoute(val slug: String)
+@Serializable object LinksRoute
+@Serializable object HomeChoiceRoute
 @Serializable object HistoryRoute
 @Serializable data class ListeningRoute(val discover: Boolean = false)
 @Serializable object LookRoute
@@ -44,7 +49,6 @@ import kotlinx.serialization.Serializable
 @Serializable object AccountRoute
 @Serializable data object InboxRoute
 @Serializable data class ChatRoute(val handle: String)
-@Serializable data class AuthRoute(val create: Boolean = true)
 @Serializable data class AlbumRoute(val id: String)
 @Serializable data class ArtistRoute(val id: String)
 @Serializable data class PlaylistRoute(val id: String)
@@ -65,6 +69,16 @@ sealed interface Sheet {
     data class TrackMenu(val track: Track, val playlist: String? = null, val index: Int = -1, val inheritedIn: String? = null, val fromHistory: Boolean = false) : Sheet
     /** Extra details for one song: genres, release date, credits, identifiers and lyrics. */
     data class Info(val track: Track) : Sheet
+    /** What can be done with something kept in the library, from wherever it's shown. */
+    data class PlaylistMenu(val list: app.stratos.data.PlaylistCard) : Sheet
+    data class AlbumMenu(val album: Album) : Sheet
+    data class ArtistMenu(val artist: app.stratos.data.Artist) : Sheet
+    data class Share(val draft: app.stratos.cloud.LinkDraft, val made: app.stratos.cloud.MadeLink? = null) : Sheet
+    /** Makes a recovery code. [welcome] when the account was made a moment ago. */
+    data class Recovery(val welcome: Boolean = false) : Sheet
+    data object Rename : Sheet
+    data object Password : Sheet
+    data object EditProfile : Sheet
     data class AddTo(val tracks: List<Track>) : Sheet
     data class NewPlaylist(val tracks: List<Track> = emptyList()) : Sheet
     data class CollectionOptions(val id: String) : Sheet
@@ -124,6 +138,56 @@ class Shell(val graph: Graph, val nav: NavHostController, val scope: CoroutineSc
         playerOpen = false
         if (route == HomeRoute) nav.navigate(route) { popUpTo(HomeRoute) { saveState = true }; launchSingleTop = true }
         else nav.navigate(route) { popUpTo(HomeRoute) { saveState = true }; launchSingleTop = true; restoreState = restore }
+    }
+
+    /** Opens an address that belongs to Stratos. False when it isn't one. */
+    fun visit(address: String): Boolean {
+        when (val to = app.stratos.cloud.Address.of(address) ?: return false) {
+            is app.stratos.cloud.Address.Link -> go(LinkRoute(to.slug))
+            is app.stratos.cloud.Address.Song -> openSong(to.id)
+            is app.stratos.cloud.Address.Person -> go(PersonRoute(to.handle))
+            // One of their own opens as their own, with everything they can do to it.
+            is app.stratos.cloud.Address.Playlist -> act { go(if (library.hasPlaylist(to.id)) PlaylistRoute(to.id) else SharedRoute(to.id)) }
+        }
+        return true
+    }
+
+    fun deletePlaylist(id: String) {
+        sheet = null
+        if (nav.currentBackStackEntry?.takeIf { it.destination.hasRoute(PlaylistRoute::class) }?.toRoute<PlaylistRoute>()?.id == id) nav.popBackStack()
+        act {
+            val old = library.deletePlaylist(id) ?: return@act
+            graph.say("Deleted ${old.name}", "Undo") { act { library.restorePlaylist(old) } }
+        }
+    }
+    fun keep(album: Album, on: Boolean) = act {
+        library.setSaved(album, on)
+        if (on) graph.say("Added to your library") else graph.say("Removed from your library", "Undo") { act { library.setSaved(album, true) } }
+    }
+    fun keep(artist: app.stratos.data.Artist, on: Boolean) = act {
+        library.setSaved(artist, on)
+        if (!on) graph.say("Stopped following ${artist.name}", "Undo") { act { library.setSaved(artist, true) } }
+    }
+
+    private var facing: kotlinx.coroutines.Job? = null
+    /** The face the server has, while another is being tried on. */
+    private var faceBefore: String? = null
+    /** Shows a pattern at once and saves it once the tapping stops. If that fails, the old one comes back. */
+    fun wear(face: String) {
+        val session = cloud.session.value ?: return
+        val before = faceBefore ?: session.face.also { faceBefore = it }
+        graph.prefs.setSession(session.copy(face = face))
+        facing?.cancel()
+        facing = graph.scope.launch {
+            kotlinx.coroutines.delay(700)
+            try { cloud.saveFace(face); faceBefore = null }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                faceBefore = null
+                cloud.session.value?.takeIf { it.token == session.token && it.face == face }?.let { graph.prefs.setSession(it.copy(face = before)) }
+                graph.say(explain(e))
+            }
+        }
     }
 
     fun pull(by: Float) { scope.launch { deck.snapTo((deck.value + by / tall).coerceIn(0f, 1f)) } }

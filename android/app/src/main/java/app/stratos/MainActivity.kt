@@ -135,22 +135,44 @@ private fun App(incoming: MutableStateFlow<Intent?>) {
         }
     }
 
+    val welcomed = graph.prefs.settings.watch(graph.prefs.settings.value).welcomed
+    val locked = graph.cloud.session.watch(graph.cloud.session.value) == null && graph.cloud.available
+    val ready = welcomed && !locked
+    // What changed about the account on other phones: its name, its picture, whether it has a recovery code.
+    val token = graph.cloud.session.watch(graph.cloud.session.value)?.token
+    LaunchedEffect(token) { if (token != null) app.stratos.source.attempt { graph.cloud.refreshMe() } }
+    LaunchedEffect(locked) {
+        if (!locked) return@LaunchedEffect
+        shell.sheet = null
+        shell.playerOpen = false
+        // Whoever signs in next starts at Home.
+        if (nav.currentDestination != null) nav.popBackStack(HomeRoute, false)
+    }
+
+    // Once for each start, and never over a link that was tapped.
+    val opened = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (opened.value) return@LaunchedEffect
+        opened.value = true
+        val at = listOf("home", "search", "library", "profile").indexOf(graph.prefs.settings.value.startTab)
+        if (at > 0 && nav.currentDestination != null && incoming.value?.action != Intent.ACTION_VIEW) shell.openTab(tabRoutes[at])
+    }
+
+    // A link that arrives first waits until there's an app to open it in.
     val intent = incoming.watch(null)
-    LaunchedEffect(intent) {
-        val i = intent ?: return@LaunchedEffect
+    LaunchedEffect(intent, ready) {
+        val i = intent?.takeIf { ready } ?: return@LaunchedEffect
         incoming.value = null
         when {
             i.action=="app.stratos.RELEASES" -> shell.go(ReleasesRoute)
             i.getBooleanExtra(MainActivity.OPEN_PLAYER, false) -> shell.playerOpen = true
             i.action == Intent.ACTION_SEND -> {
                 val link = Regex("""https://\S+""").find(i.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: "")?.value?.trimEnd('.', ',', ')', '>', '"', '\'')
-                if (link != null) shell.sheet = Sheet.Link(link) else graph.say("That doesn't contain a link")
+                if (link == null) graph.say("That doesn't contain a link") else if (!shell.visit(link)) shell.sheet = Sheet.Link(link)
             }
-            i.action == Intent.ACTION_VIEW -> i.data?.lastPathSegment?.takeIf { it.matches(Regex("[A-Za-z0-9-]{1,64}")) }?.let { shell.go(SharedRoute(it)) }
+            i.action == Intent.ACTION_VIEW -> if (!shell.visit(i.dataString.orEmpty())) graph.say("Stratos can't open that link")
         }
     }
-
-    val welcomed = graph.prefs.settings.watch(graph.prefs.settings.value).welcomed
 
     CompositionLocalProvider(LocalShell provides shell) {
         LaunchedEffect(shell.playerOpen) {
@@ -168,7 +190,7 @@ private fun App(incoming: MutableStateFlow<Intent?>) {
             // The room steps back as the player comes forward.
             Box(Modifier.fillMaxSize().graphicsLayer { val o = shell.deck.value; val s = 1f - .07f * o; scaleX = s; scaleY = s; alpha = 1f - .6f * o }
                 // Covered pages shouldn't be read out.
-                .then(if (shell.playerOpen || !welcomed) Modifier.clearAndSetSemantics { } else Modifier)) {
+                .then(if (shell.playerOpen || !ready) Modifier.clearAndSetSemantics { } else Modifier)) {
                 Screens(shell, PaddingValues(top = top, bottom = bottom), Modifier.fillMaxSize().consumeWindowInsets(WindowInsets.safeDrawing))
                 Fade(Modifier.align(Alignment.TopCenter).height(top + 10.dp), true)
                 if (!typing) {
@@ -180,8 +202,8 @@ private fun App(incoming: MutableStateFlow<Intent?>) {
             if (deck) DeckScreen()
             Sheets()
             val active by nav.currentBackStackEntryAsState()
-            if (welcomed && !typing && shell.sheet == null && active?.destination?.hasRoute(AuthRoute::class) != true &&
-                active?.destination?.hasRoute(ChatRoute::class) != true) UpdateSheet()
+            if (welcomed && !typing && shell.sheet == null && active?.destination?.hasRoute(ChatRoute::class) != true) UpdateSheet()
+            AnimatedVisibility(welcomed && locked, enter = fadeIn(), exit = fadeOut(tween(450)) + scaleOut(tween(450), 1.12f)) { Gate() }
             AnimatedVisibility(!welcomed, enter = fadeIn(), exit = fadeOut(tween(450)) + scaleOut(tween(450), 1.12f)) { Welcome() }
             Messages(Modifier.align(Alignment.BottomCenter).padding(bottom = (if (typing) insets.calculateBottomPadding() else dock) + 8.dp))
         }
@@ -227,11 +249,13 @@ private fun Screens(shell: Shell, padding: PaddingValues, modifier: Modifier) = 
         page(HistoryRoute::class) { HistoryScreen(padding) }
         page(ShowRoute::class) { ShowScreen(it.toRoute<ShowRoute>(),padding) }
         page(ReleasesRoute::class) { ReleasesScreen(padding) }
-        page(RoomsRoute::class) { RoomsScreen(padding) }
+        page(RoomsRoute::class) { RoomsScreen(padding, it.toRoute<RoomsRoute>().room) }
+        page(LinkRoute::class) { LinkScreen(it.toRoute<LinkRoute>().slug, padding) }
+        page(LinksRoute::class) { LinksScreen(padding) }
+        page(HomeChoiceRoute::class) { HomeChoice(padding) }
         page(ListeningRoute::class) { ListeningScreen(it.toRoute<ListeningRoute>().discover, padding) }
         page(InboxRoute::class) { InboxScreen(padding) }
         page(ChatRoute::class) { ChatScreen(it.toRoute<ChatRoute>().handle, padding) }
-        page(AuthRoute::class) { AuthScreen(it.toRoute<AuthRoute>().create, padding) }
         page(AlbumRoute::class) { AlbumScreen(it.toRoute<AlbumRoute>().id, padding) }
         page(ArtistRoute::class) { ArtistScreen(it.toRoute<ArtistRoute>().id, padding) }
         page(PlaylistRoute::class) { PlaylistScreen(it.toRoute<PlaylistRoute>().id, padding) }

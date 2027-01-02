@@ -21,6 +21,8 @@ import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
 import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -50,18 +52,18 @@ object Http {
     // MusicBrainz and LRCLIB ask clients to identify the app and where to find it.
     val AGENT = "Stratos/${BuildConfig.VERSION_NAME} (https://github.com/${BuildConfig.REPO})"
 
-    /**
-     * Looks up one address family at a time: IPv4 when the host has one, otherwise IPv6.
-     * YouTube ties a stream address to the address that asked for it, so the lookup and the playback
-     * have to leave over the same family. On IPv6-only networks the lookup falls back on its own.
-     */
-    private val oneFamily = Dns { hostname ->
-        val all = Dns.SYSTEM.lookup(hostname)
-        all.filterIsInstance<Inet4Address>().ifEmpty { all }
-    }
+    // OkHttp never shares a connection between clients with a different lookup, so each way keeps its own.
+    private val FOUR = Dns { host -> Dns.SYSTEM.lookup(host).let { all -> all.filterIsInstance<Inet4Address>().ifEmpty { all } } }
+    private val SIX = Dns { host -> Dns.SYSTEM.lookup(host).filterIsInstance<Inet6Address>().ifEmpty { throw UnknownHostException("$host has no IPv6 address") } }
+    private val shared = Ways.Choice()
 
     /** For requests whose address is tied to where they come from: stream lookups and the audio itself. */
-    val media: OkHttpClient = client.newBuilder().dns(oneFamily).build()
+    val media: Ways = ways()
+
+    fun ways(change: OkHttpClient.Builder.() -> Unit = {}): Ways {
+        val base = client.newBuilder().apply(change).build()
+        return Ways(base.newBuilder().dns(FOUR).build(), base.newBuilder().dns(SIX).build(), shared)
+    }
 
     suspend fun json(url: HttpUrl): JsonElement = json(Request.Builder().url(url).build())
 

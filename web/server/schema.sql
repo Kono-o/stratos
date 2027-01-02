@@ -118,3 +118,52 @@ create table if not exists queue_handoffs (
 
 -- Private three-way merge baseline. Never included in the public playlist response.
 alter table playlists add column if not exists room_draft jsonb;
+
+-- One way back in when a password is forgotten. Only a hash of the code is kept, and using it deletes it.
+create table if not exists recovery_codes (
+  user_id text primary key references "user"(id) on delete cascade,
+  hash text not null,
+  created_at timestamptz not null default now()
+);
+
+-- Links made with an earlier username still lead to the same person.
+create table if not exists old_handles (
+  handle text primary key,
+  user_id text not null references "user"(id) on delete cascade,
+  at timestamptz not null default now()
+);
+create index if not exists old_handles_owner on old_handles (user_id);
+
+create table if not exists privacy (
+  user_id text primary key references "user"(id) on delete cascade,
+  messages text not null default 'everyone' check (messages in ('everyone', 'following', 'nobody')),
+  invites text not null default 'everyone' check (invites in ('everyone', 'following', 'nobody')),
+  listed boolean not null default true
+);
+
+-- Counts tries of things worth guessing or expensive to do.
+create table if not exists limits (
+  key text primary key,
+  since timestamptz not null default now(),
+  tries int not null default 1
+);
+create index if not exists limits_since on limits (since);
+
+-- A shared link keeps what it shows, so it opens without an account and without asking other services.
+create table if not exists share_links (
+  slug text primary key,
+  user_id text not null references "user"(id) on delete cascade,
+  kind text not null check (kind in ('song', 'album', 'artist', 'playlist', 'profile', 'party', 'show', 'episode')),
+  target text not null,
+  data jsonb not null,
+  look jsonb not null default '{}',
+  note text not null default '' check (char_length(note) <= 200),
+  start_s int not null default 0,
+  signed boolean not null default true,
+  expires_at timestamptz,
+  created_at timestamptz not null default now(),
+  changed_at timestamptz not null default now(),
+  views int not null default 0,
+  plays int not null default 0
+);
+create index if not exists share_links_owner on share_links (user_id, created_at desc);

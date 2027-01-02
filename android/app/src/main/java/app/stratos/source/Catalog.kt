@@ -6,7 +6,12 @@ import app.stratos.data.Library
 import app.stratos.data.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
@@ -62,9 +67,28 @@ class Catalog(private val library: Library, private val privacy: app.stratos.dat
     }
 
     suspend fun trending(genre: String? = null): List<Track> =
-        cached("mix:$genre") { YouTube.search(genre ?: "popular songs").also { if (!privacy.active) library.remember(it) } }
+        cached("mix:$genre") {
+            attempt { YouTube.editorial(genre) }.orEmpty().ifEmpty { YouTube.search(genre ?: "popular songs") }.also { if (!privacy.active) library.remember(it) }
+        }
 
-    suspend fun newAlbums(): List<Album> = cached("albums") { YouTube.releases() }
+    /** The albums played most in a country right now, in order. Their own pages are looked up when one is opened. */
+    suspend fun popularAlbums(country: String): List<Album> = cached("popular:$country") { PopularAlbums.load(country) }
+
+    /** Finds a charted album on YouTube Music. */
+    suspend fun find(album: Album): Album = withContext(Dispatchers.IO) {
+        val found = YouTube.searchAlbums("${album.title} ${album.artist}")
+        found.firstOrNull { MovingCovers.matches(album.title, album.artist, it.title, it.artist) }
+            ?: found.firstOrNull { MovingCovers.name(it.title) == MovingCovers.name(album.title) }
+            ?: error("${album.title} isn't on YouTube Music")
+    }
+
+    /** What these artists put out lately, newest first and no artist more than twice. */
+    suspend fun newFrom(artists: List<String>, year: Int = java.time.LocalDate.now().year): List<Album> = coroutineScope {
+        val gate = kotlinx.coroutines.sync.Semaphore(4)
+        val pages = artists.distinct().take(16).map { id -> async { gate.withPermit { attempt { artist(id) } } } }.awaitAll()
+        if (artists.isNotEmpty() && pages.all { it == null }) error("Couldn't check for new releases")
+        newest(pages.filterNotNull().map { it.albums }, year)
+    }
 
     private fun musicKey(id: String): String {
         require(id.startsWith("yt:")) { "This source is retired. Search YouTube Music for this release." }
@@ -116,6 +140,27 @@ class Catalog(private val library: Library, private val privacy: app.stratos.dat
         return album("yt:$key")
     }
 
+}
+
+/** Takes each artist's latest in turn, this year's before last year's. */
+internal fun newest(albums: List<List<Album>>, year: Int): List<Album> {
+    val lately = albums.map { list -> list.filter { (it.year?.toIntOrNull() ?: 0) >= year - 1 }.sortedByDescending { it.year }.take(2) }
+    return (0..1).flatMap { i -> lately.mapNotNull { it.getOrNull(i) } }.distinctBy { it.id }.sortedByDescending { it.year }.take(24)
+}
+
+/** Apple's public chart of the albums people in a country play most. */
+object PopularAlbums {
+    private val COUNTRY = Regex("[a-z]{2}")
+    suspend fun load(country: String): List<Album> {
+        val here = country.lowercase().takeIf(COUNTRY::matches) ?: "us"
+        suspend fun chart(code: String) = parse(Http.json(url("https://rss.marketingtools.apple.com/api/v2/$code/music/most-played/25/albums.json")))
+        // Some countries have no chart of their own.
+        return (if (here == "us") null else attempt { chart(here) })?.takeIf { it.isNotEmpty() } ?: chart("us")
+    }
+    fun parse(root: JsonElement): List<Album> = root["feed"]["results"].items.mapNotNull { row ->
+        Album("chart:" + (row["id"].text ?: return@mapNotNull null), row["name"].text ?: return@mapNotNull null, row["artistName"].text ?: return@mapNotNull null,
+            art = row["artworkUrl100"].text?.takeIf { it.startsWith("https://") }, year = row["releaseDate"].text?.take(4))
+    }.distinctBy { it.id }
 }
 
 /** Runs [block], returning null on failure. Cancellation still propagates. */

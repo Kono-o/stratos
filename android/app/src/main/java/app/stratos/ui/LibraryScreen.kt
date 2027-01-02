@@ -81,7 +81,7 @@ fun LibraryScreen(padding: PaddingValues) {
                         }
                     }
                     if (playlists.isEmpty()) { if (knownPlaylists != null) item { Notice("Make your first playlist", "Collect songs from any source in one place. Playlists are private until you share them.", action = "New playlist") { shell.sheet = Sheet.NewPlaylist() } } }
-                    else grid(playlists + null, across) { p, m -> if (p == null) NewPlaylist(m) else MiniDisc(p.id, p.name, "${count(p.count, "song")}${if (p.isPublic) ", public" else ""}", p.covers, m.presses { shell.go(PlaylistRoute(p.id)) }) }
+                    else grid(playlists + null, across) { p, m -> if (p == null) NewPlaylist(m) else MiniDisc(p.id, p.name, "${count(p.count, "song")}${if (p.isPublic) ", public" else ""}", p.covers, m.presses({ shell.sheet = Sheet.PlaylistMenu(p) }) { shell.go(PlaylistRoute(p.id)) }) { shell.sheet = Sheet.PlaylistMenu(p) } }
                 }
                 1 -> if (knownLikes == null) Unit else if (likes.isEmpty()) item { Notice("Songs you like go here", "Tap the heart while something's playing to keep it.", action = "Find music") { shell.go(SearchRoute) } }
                 else {
@@ -89,14 +89,14 @@ fun LibraryScreen(padding: PaddingValues) {
                     songs(likes, now.track?.id, states, shell)
                 }
                 2 -> if (knownAlbums == null) Unit else if (albums.isEmpty()) item { Notice("No saved albums yet", "Open an album and tap the heart to keep it here.", action = "Find albums") { shell.go(SearchRoute) } }
-                else if (shell.libraryGrid) grid(albums, across) { a, m -> val token = "grid ${a.id}"; Card(a.title, a.artist, 0.dp, { shell.open(a, token) }, m) { JewelCase(a.art, it.travels(token.takeIf { shell.lifted == token })) } }
-                else items(albums.size, { albums[it].id }) { i -> val a = albums[i]; Slab(a.title, a.artist, a.art, Modifier.padding(horizontal = Gutter).padding(bottom = 5.dp)) { shell.open(a) } }
+                else if (shell.libraryGrid) grid(albums, across) { a, m -> val token = "grid ${a.id}"; Card(a.title, a.artist, 0.dp, { shell.open(a, token) }, m, { shell.sheet = Sheet.AlbumMenu(a) }) { JewelCase(a.art, it.travels(token.takeIf { shell.lifted == token })) } }
+                else items(albums.size, { albums[it].id }) { i -> val a = albums[i]; Slab(a.title, a.artist, a.art, Modifier.padding(horizontal = Gutter).padding(bottom = 5.dp), { shell.sheet = Sheet.AlbumMenu(a) }) { shell.open(a) } }
                 3 -> if (knownArtists == null) Unit else if (artists.isEmpty()) item { Notice("No artists yet", "Open an artist and tap Follow. They'll show up here and on Home.", action = "Find artists") { shell.go(SearchRoute) } }
                 else {
                     val rows = artists.chunked(across + 1)
                     items(rows.size, { rows[it].first().id }) { i ->
                         Row(Modifier.padding(horizontal = Gutter).padding(bottom = 16.dp), Arrangement.spacedBy(10.dp)) {
-                            rows[i].forEach { a -> Portrait(a.name, a.art, Modifier.weight(1f), 30, 36) { shell.go(ArtistRoute(a.id)) } }
+                            rows[i].forEach { a -> Portrait(a.name, a.art, Modifier.weight(1f), 30, 36, { shell.sheet = Sheet.ArtistMenu(a) }) { shell.go(ArtistRoute(a.id)) } }
                             repeat(across + 1 - rows[i].size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
@@ -172,13 +172,13 @@ fun LazyListScope.songs(list: List<Track>, playing: String?, states: Map<String,
     }
 
 @Composable
-fun PlayBar(tracks: List<Track>, detail: String, offline: Boolean = false, onStart:()->Unit={}) {
+fun PlayBar(tracks: List<Track>, detail: String, offline: Boolean = false, startMs: Long = 0, onStart:()->Unit={}) {
     val shell = LocalShell.current
     Row(Modifier.fillMaxWidth().padding(start = Gutter, end = Gutter, top = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(detail, Modifier.weight(1f), Ink.Soft, style = Type.Small)
         IconKey(R.drawable.ic_shuffle, "Shuffle", size = 50.dp) { onStart(); shell.player.play(tracks, shuffle = true, offline = offline) }
         Spacer(Modifier.width(8.dp))
-        Action("Play", icon = R.drawable.ic_play_arrow) { onStart(); shell.player.play(tracks, offline = offline) }
+        Action("Play", icon = R.drawable.ic_play_arrow) { onStart(); shell.player.play(tracks, offline = offline, startMs = startMs) }
     }
 }
 

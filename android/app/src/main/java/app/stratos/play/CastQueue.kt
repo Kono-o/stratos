@@ -9,6 +9,9 @@ import com.google.android.gms.cast.MediaStatus
 import com.google.android.gms.cast.framework.SessionManager
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import com.google.android.gms.common.api.PendingResult
+import com.google.android.gms.common.images.WebImage
+import androidx.core.net.toUri
+import app.stratos.source.CoverArt
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.combine
@@ -74,6 +77,7 @@ internal class CastQueue(private val graph:Graph) {
                     val meta=MediaMetadata(MediaMetadata.MEDIA_TYPE_MUSIC_TRACK).apply {
                         putString(MediaMetadata.KEY_TITLE,track.title)
                         putString(MediaMetadata.KEY_ARTIST,track.artist)
+                        track.art?.takeIf { it.startsWith("https://") }?.let { addImage(WebImage(CoverArt.at(it,1200).toUri())) }
                     }
                     val info=MediaInfo.Builder(url).setMetadata(meta).setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
                         .setCustomData(JSONObject().put("session",session).put("index",index))

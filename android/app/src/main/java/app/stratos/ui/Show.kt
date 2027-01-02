@@ -18,7 +18,7 @@ fun ShowScreen(route:ShowRoute,padding:PaddingValues){
     val listing=if(settings.offlineMode) Load.Ready(downloaded.filter { it.showId==id && it.id in saved })
         else load(key,600000){ YouTube.show(id,route.name) }
     val playing=shell.player.now.watch(shell.player.now.value).track
-    Page(route.name,padding) {
+    Page(route.name,padding,{ ShareKey { app.stratos.cloud.Shareable.show(id,route.name,listing.value.orEmpty()) } }) {
         title(route.name)
         item {
             SettingRow("Follow show","Keep this podcast on Home",followed) {
