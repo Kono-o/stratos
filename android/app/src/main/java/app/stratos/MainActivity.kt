@@ -1,7 +1,10 @@
 package app.stratos
 
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.foundation.clickable
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -50,6 +53,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -76,9 +80,8 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
         StratosApp.graph.player.connect()
-        if (savedInstanceState == null) {
-            incoming.value = intent
-        }
+        // Reopening from Recents replays the last link or share, which was already dealt with.
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) incoming.value = intent
         setContent { StratosTheme { App(incoming) } }
     }
 
@@ -89,6 +92,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        StratosApp.graph.player.connect()
         StratosApp.graph.updates.checkOnStart()
         StratosApp.graph.cloud.requestSync(500)
     }
@@ -110,7 +114,8 @@ private fun App(incoming: MutableStateFlow<Intent?>) {
     val nav = rememberNavController()
     val scope = rememberCoroutineScope()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { files ->
-        if (files.isNotEmpty()) scope.launchCatching({ graph.say(explain(it)) }) {
+        // Copying can take a while, and shouldn't stop because this screen went away.
+        if (files.isNotEmpty()) graph.scope.launchCatching({ graph.say(explain(it)) }) {
             var done = 0
             files.forEach { file -> if (app.stratos.source.attempt { graph.library.importFile(file) } != null) done++ }
             graph.say(if (done == files.size) "Imported ${count(done, "song")}" else "Imported $done of ${files.size}. The rest couldn't be read.")
@@ -121,7 +126,14 @@ private fun App(incoming: MutableStateFlow<Intent?>) {
     val now = graph.player.now.watch(graph.player.now.value)
 
     // Asked when music first plays, because that's when lock-screen controls start to matter.
-    LaunchedEffect(now.playing) { if (now.playing && Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS) }
+    val context = LocalContext.current
+    LaunchedEffect(now.playing) {
+        if (now.playing && Build.VERSION.SDK_INT >= 33 && !graph.prefs.askedNotifications &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            graph.prefs.askedNotifications = true
+            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     val intent = incoming.watch(null)
     LaunchedEffect(intent) {
@@ -130,8 +142,11 @@ private fun App(incoming: MutableStateFlow<Intent?>) {
         when {
             i.action=="app.stratos.RELEASES" -> shell.go(ReleasesRoute)
             i.getBooleanExtra(MainActivity.OPEN_PLAYER, false) -> shell.playerOpen = true
-            i.action == Intent.ACTION_SEND -> Regex("""https://\S+""").find(i.getStringExtra(Intent.EXTRA_TEXT).orEmpty())?.let { shell.sheet = Sheet.Link(it.value) }
-            i.action == Intent.ACTION_VIEW -> i.data?.lastPathSegment?.let { shell.go(SharedRoute(it)) }
+            i.action == Intent.ACTION_SEND -> {
+                val link = Regex("""https://\S+""").find(i.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: "")?.value?.trimEnd('.', ',', ')', '>', '"', '\'')
+                if (link != null) shell.sheet = Sheet.Link(link) else graph.say("That doesn't contain a link")
+            }
+            i.action == Intent.ACTION_VIEW -> i.data?.lastPathSegment?.takeIf { it.matches(Regex("[A-Za-z0-9-]{1,64}")) }?.let { shell.go(SharedRoute(it)) }
         }
     }
 
@@ -168,7 +183,7 @@ private fun App(incoming: MutableStateFlow<Intent?>) {
             if (welcomed && !typing && shell.sheet == null && active?.destination?.hasRoute(AuthRoute::class) != true &&
                 active?.destination?.hasRoute(ChatRoute::class) != true) UpdateSheet()
             AnimatedVisibility(!welcomed, enter = fadeIn(), exit = fadeOut(tween(450)) + scaleOut(tween(450), 1.12f)) { Welcome() }
-            Messages(Modifier.align(Alignment.BottomCenter).padding(bottom = dock + 8.dp))
+            Messages(Modifier.align(Alignment.BottomCenter).padding(bottom = (if (typing) insets.calculateBottomPadding() else dock) + 8.dp))
         }
     }
 }
@@ -236,13 +251,18 @@ private fun Controls(shell: Shell) {
 }
 
 @Composable
-private fun Messages(modifier: Modifier) {
-    var message by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) { StratosApp.graph.messages.collectLatest { message = it; delay(3200); message = null } }
+internal fun Messages(modifier: Modifier) {
+    var message by remember { mutableStateOf<Message?>(null) }
+    // Longer messages, and ones with a choice to make, stay up longer.
+    LaunchedEffect(Unit) { StratosApp.graph.messages.collectLatest { message = it; delay(maxOf(if (it.action != null) 7000L else 2600L, 1400L + it.text.length * 55L)); message = null } }
     AnimatedVisibility(message != null, modifier.padding(horizontal = 16.dp), enter = fadeIn(tween(120)) + scaleIn(spring(.6f, 500f), .85f), exit = fadeOut(tween(200)) + scaleOut(tween(200), .92f)) {
         // Keeps the text in place while it fades out.
-        var shown by remember { mutableStateOf("") }
+        var shown by remember { mutableStateOf<Message?>(null) }
         message?.let { shown = it }
-        Text(shown, Modifier.background(Ink.Text, RoundedCornerShape(Corner.Key)).padding(horizontal = 18.dp, vertical = 14.dp).semantics { liveRegion = LiveRegionMode.Polite }, Ink.Body, style = Type.Tab)
+        val m = shown ?: return@AnimatedVisibility
+        androidx.compose.foundation.layout.Row(Modifier.background(Ink.Text, RoundedCornerShape(Corner.Key)).padding(start = 18.dp, end = if (m.action == null) 18.dp else 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(m.text, Modifier.weight(1f, false).padding(vertical = 14.dp).semantics { liveRegion = LiveRegionMode.Polite }, Ink.Body, style = Type.Tab)
+            if (m.action != null) Text(m.action, Modifier.clickable(message != null) { message = null; m.run?.invoke() }.padding(14.dp), Ink.Body, style = Type.Button, textDecoration = TextDecoration.Underline, maxLines = 1)
+        }
     }
 }

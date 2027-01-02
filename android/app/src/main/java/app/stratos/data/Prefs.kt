@@ -2,6 +2,8 @@ package app.stratos.data
 
 import android.content.Context
 import androidx.core.content.edit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -49,6 +51,8 @@ data class Settings(
     val welcomeStep: Int = 0,
     val detailedHistory: Boolean = true,
     val prefetchUpdates: Boolean = false,
+    /** Offer new versions when the app opens. Checking by hand always works. */
+    val updateNotices: Boolean = true,
     /** Genres picked when setting up. */
     val tastes: List<String> = emptyList(),
     val autoQueue:Boolean=false,
@@ -91,7 +95,7 @@ class Prefs(context: Context) {
         store.getString(key, null)?.let { runCatching { AppJson.decodeFromString<T>(it) }.getOrNull() }
 
     // Keep the serialized defaults above for earlier installs that omitted unchanged fields.
-    private val state = MutableStateFlow(read<Settings>("settings") ?: Settings(mode = "light", colour = "violet", visual = -1))
+    private val state = MutableStateFlow(read<Settings>("settings")?.let { if (it.eq.size == 10) it else it.copy(eq = List(10) { 0f }) } ?: Settings(mode = "light", colour = "violet", visual = -1))
     val settings: StateFlow<Settings> = state
     fun update(change: (Settings) -> Settings) {
         state.update(change)
@@ -132,22 +136,44 @@ class Prefs(context: Context) {
             store.getString("draftOrder",null)?.split(',')?.forEach { remove(it) }
             remove("draftOrder")
         }
-        if(value==null) { playbackBase=null; update { it.copy(releasePlaylist=null,followedRules=emptyMap(),mutedReleases=emptySet(),excludedReleases=emptySet()) } }
+        if(value==null) { keptOwner=null; playbackBase=null; update { it.copy(releasePlaylist=null,followedRules=emptyMap(),mutedReleases=emptySet(),excludedReleases=emptySet()) } }
         sessionState.value = value
         store.edit { if (value == null) remove("session") else putString("session", AppJson.encodeToString(value)) }
     }
+
+    /** Whose library stayed on this phone after signing out. It goes on as before, and joins up again when they sign back in. */
+    var keptOwner: String?
+        get() = store.getString("keptOwner", null)
+        set(value) = store.edit { if (value == null) remove("keptOwner") else putString("keptOwner", value) }
+
+    /** Ends the sign-in and nothing else. */
+    @Synchronized fun endSession() {
+        keptOwner = sessionState.value?.handle ?: return
+        store.edit { remove("session"); remove("interruptedRoom") }
+        sessionState.value = null
+    }
+
+    /** Asked once. After that it's up to the person, in the phone's settings. */
+    var askedNotifications: Boolean
+        get() = store.getBoolean("askedNotifications", false)
+        set(value) = store.edit { putBoolean("askedNotifications", value) }
 
     var betterLyricsKey: String
         get() = store.getString("betterLyricsKey", null).orEmpty()
         set(value) = store.edit { putString("betterLyricsKey", value.trim()) }
 
-    var queue: SavedQueue?
-        get() = read("queue")
-        set(value) {
-            if (value == null || privacy.canSaveQueue()) store.edit {
-                if (value == null) remove("queue") else putString("queue", AppJson.encodeToString(value))
-            }
+    private val writer = Dispatchers.IO.limitedParallelism(1).asExecutor()
+    private val queues = QueueStore(java.io.File(context.filesDir, "queue"), writer)
+    init {
+        // Earlier versions kept the queue beside the settings, so every checkpoint rewrote both.
+        if (store.contains("queue")) {
+            if (queues.load() == null) queues.save(read("queue"))
+            writer.execute { store.edit { remove("queue") } }
         }
+    }
+    var queue: SavedQueue?
+        get() = queues.load()
+        set(value) { if (value == null || privacy.canSaveQueue()) queues.save(value) }
 
     fun addSearch(query: String) {
         if (privacy.active) return

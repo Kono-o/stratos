@@ -34,16 +34,19 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
+/** Something to tell the person, with an optional way to take it back. */
+class Message(val text: String, val action: String? = null, val run: (() -> Unit)? = null)
+
 /** The app's long-lived objects, created once and shared by the screens and the playback service. */
 class Graph(app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val messages = MutableSharedFlow<String>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    fun say(message: String) { messages.tryEmit(message) }
+    val messages = MutableSharedFlow<Message>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    fun say(message: String, action: String? = null, run: (() -> Unit)? = null) { messages.tryEmit(Message(message, action, run)) }
 
     val prefs = Prefs(app).also { Http.networkPaused(it.settings.value.offlineMode) }
     private val db = Room.databaseBuilder(app, StratosDb::class.java, "stratos.db").addMigrations(*StratosDb.MIGRATIONS).build()
     val library: Library = Library(app, db, scope, { it !in prefs.settings.value.frozenAlbums }) { cloud.requestSync() }
-    val cloud: Cloud = Cloud(prefs, { library }, db, scope)
+    val cloud: Cloud = Cloud(prefs, { library }, db, scope) { say(it) }
     val catalog = Catalog(library, prefs.privacy)
     val lyrics = LyricsSource(library.dao, prefs.privacy) { prefs.betterLyricsKey }
     val metadata = MetadataSource()
@@ -51,7 +54,7 @@ class Graph(app: Application) {
     internal val castQueue by lazy { CastQueue(this) }
     internal val output = NetworkOutput(app,library,prefs,scope)
     val updates = Updates(app, scope)
-    val player = PlayerController(app, scope, library, prefs, ::say)
+    val player = PlayerController(app, scope, library, prefs) { say(it) }
     private val autoTried = ConcurrentHashMap.newKeySet<String>()
 
     init {

@@ -42,6 +42,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -68,6 +72,7 @@ class PlaybackService : MediaLibraryService() {
     private val graph get() = StratosApp.graph
 
     private val sessionId = UUID.randomUUID().toString()
+    private val active = MutableStateFlow(false)
     private var listening: Listening? = null
     private inner class Listening(val trackId: String, player: Player) {
         val id = UUID.randomUUID().toString()
@@ -143,6 +148,7 @@ class PlaybackService : MediaLibraryService() {
         scope.launch { graph.prefs.settings.collect { player.skipSilenceEnabled = it.skipSilence; speed() } }
         player.setPreloadConfiguration(ExoPlayer.PreloadConfiguration(3_000_000))
         restore(player)
+        scope.launch { graph.player.now.map { it.sleepAtEnd }.distinctUntilChanged().collect { player.pauseAtEndOfMediaItems = it } }
         transitions = Transitions(player,graph,scope) {
             val second=Rack(false).apply { set(graph.prefs.settings.value) }
             ExoPlayer.Builder(this,renderers(second)).setMediaSourceFactory(DefaultMediaSourceFactory(source))
@@ -167,7 +173,8 @@ class PlaybackService : MediaLibraryService() {
                 if (oldPosition.mediaItem?.mediaId != l.trackId) return
                 l.last = oldPosition.positionMs
                 l.peak = maxOf(l.peak, l.last)
-                if (reason == Player.DISCONTINUITY_REASON_SEEK && oldPosition.mediaItemIndex == newPosition.mediaItemIndex) {
+                // Lining up the two halves of a crossfade isn't the listener seeking.
+                if (reason == Player.DISCONTINUITY_REASON_SEEK && oldPosition.mediaItemIndex == newPosition.mediaItemIndex && transitions?.handingOver != true) {
                     l.clock.seek(newPosition.positionMs - oldPosition.positionMs)
                 }
             }
@@ -190,14 +197,14 @@ class PlaybackService : MediaLibraryService() {
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 Scope.running(playing)
+                active.value = playing
                 sample(player)
                 if (!playing) { persist(player); record(paused=true) }
             }
         })
         scope.launch {
-            while (true) {
+            active.collectLatest { playing -> while (playing) {
                 delay(1000)
-                if (!player.isPlaying) continue
                 player.audioFormat?.let { format ->
                     graph.player.signal.value = listOfNotNull(format.sampleMimeType?.removePrefix("audio/"),
                         format.sampleRate.takeIf { it>0 }?.let { "$it Hz" },
@@ -207,6 +214,15 @@ class PlaybackService : MediaLibraryService() {
                 sample(player)
                 val l = listening ?: continue
                 if (l.clock.ms - l.checkpoint >= 10000) { record(); persist(player) }
+            } }
+        }
+        // The player swaps these in place: same address, so the sound isn't touched.
+        scope.launch {
+            graph.player.refreshed.collect { track ->
+                for (i in 0 until player.mediaItemCount) if (player.getMediaItemAt(i).mediaId == track.id) {
+                    val item = track.toMediaItem()
+                    if (player.getMediaItemAt(i).mediaMetadata != item.mediaMetadata) player.replaceMediaItem(i, item)
+                }
             }
         }
         val open = PendingIntent.getActivity(
@@ -351,7 +367,8 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = session?.player ?: return
-        if (!player.playWhenReady || player.mediaItemCount == 0) stopSelf()
+        val stopped = player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED
+        if (!player.playWhenReady || player.mediaItemCount == 0 || stopped) stopSelf()
     }
 
     override fun onDestroy() {

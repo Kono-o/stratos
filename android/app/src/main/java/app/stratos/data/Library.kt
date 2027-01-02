@@ -38,7 +38,8 @@ const val KIND_ARTIST = "artist"
 
 data class PlaylistCard(val id: String, val name: String, val isPublic: Boolean, val count: Int, val covers: List<String>, val children: List<String> = emptyList(), val smart: Boolean = false)
 
-fun String.playlistIds(): List<String> = AppJson.decodeFromString(this)
+/** A damaged value reads as empty, because every list on screen depends on this. */
+fun String.playlistIds(): List<String> = if (this == "[]") emptyList() else runCatching { AppJson.decodeFromString<List<String>>(this) }.getOrDefault(emptyList())
 
 fun decodeTrack(json: String): Track? = runCatching { AppJson.decodeFromString<Track>(json) }.getOrNull()
 private fun List<String>.tracks() = mapNotNull(::decodeTrack)
@@ -227,8 +228,8 @@ class Library(private val context: Context, private val db: StratosDb, private v
     private suspend fun storeTracks(tracks: List<Track>, refreshAlbum: Boolean) {
         if (tracks.isEmpty()) return
         // Fresh listings come from search results that don't carry looked-up details. Keep the richer copy.
-        val known = tracks.map { it.id }.chunked(400).flatMap { ids -> dao.trackRows(ids) }
-            .mapNotNull { decodeTrack(it.json) }.associateBy { it.id }
+        val rows = tracks.map { it.id }.distinct().chunked(400).flatMap { ids -> dao.trackRows(ids) }.associateBy { it.id }
+        val known = rows.values.mapNotNull { decodeTrack(it.json) }.associateBy { it.id }
         val merged = tracks.map { fresh ->
             val old = known[fresh.id]
             val best = when {
@@ -244,7 +245,9 @@ class Library(private val context: Context, private val db: StratosDb, private v
                     albumArtist = album.albumArtist ?: best.albumArtist, trackNumber = slot.position, trackCount = slot.size)
             }
         }
-        dao.putTracks(merged.map { TrackRow(it.id, AppJson.encodeToString(it), searchText(it)) })
+        // Most listings repeat what's stored already. Writing it again would refresh every list on screen for nothing.
+        val changed = merged.map { TrackRow(it.id, AppJson.encodeToString(it), searchText(it)) }.filter { rows[it.id] != it }
+        if (changed.isNotEmpty()) dao.putTracks(changed)
     }
 
     suspend fun track(id: String): Track? = dao.track(id)?.let(::decodeTrack)
@@ -277,15 +280,20 @@ class Library(private val context: Context, private val db: StratosDb, private v
     suspend fun setSaved(artist: Artist, on: Boolean) = setSaved(KIND_ARTIST, artist.id, AppJson.encodeToString(artist), on)
 
     private suspend fun setSaved(kind: String, id: String, json: String, on: Boolean) {
-        dao.putSaved(listOf(SavedRow(kind, id, json, System.currentTimeMillis(), removed = !on)))
+        // Newer than any synced copy, even on a phone whose clock runs behind.
+        db.withTransaction {
+            val at = maxOf(System.currentTimeMillis(), (dao.savedAt(kind, id) ?: 0L) + 1)
+            dao.putSaved(listOf(SavedRow(kind, id, json, at, removed = !on)))
+        }
         onChange()
     }
 
     suspend fun createPlaylist(name: String, tracks: List<Track> = emptyList()): String {
+        check(tracks.size <= MAX_SONGS) { FULL }
         val id = UUID.randomUUID().toString()
         remember(tracks)
         db.withTransaction {
-            dao.putPlaylist(PlaylistRow(id, name.trim(), updatedAt = System.currentTimeMillis()))
+            dao.putPlaylist(PlaylistRow(id, name.trim().take(100).ifBlank { "Untitled playlist" }, updatedAt = System.currentTimeMillis()))
             dao.replaceItems(id, tracks.map { it.id })
         }
         onChange()
@@ -346,7 +354,9 @@ class Library(private val context: Context, private val db: StratosDb, private v
     suspend fun editPlaylistTracks(id: String, change: (MutableList<Track>) -> Unit) {
         db.withTransaction {
             val row = dao.playlist(id).first() ?: error("Playlist no longer available")
-            val tracks = playlistTracksNow(id).toMutableList().also(change)
+            val before = playlistTracksNow(id)
+            val tracks = before.toMutableList().also(change)
+            check(tracks.size <= maxOf(MAX_SONGS, before.size)) { FULL }
             remember(tracks)
             dao.replaceItems(id, tracks.map { it.id })
             dao.putPlaylist(row.changed())
@@ -362,9 +372,10 @@ class Library(private val context: Context, private val db: StratosDb, private v
             val existing = playlistTracksNow(id)
             val append = additions(existing, tracks, repeats)
             if (append.isEmpty()) return@withTransaction
-            check(existing.size + append.size <= 2000) { "A playlist can hold up to 2,000 direct songs" }
+            check(existing.size + append.size <= MAX_SONGS) { FULL }
+            val from = (dao.lastPosition(id) ?: -1) + 1
             remember(append)
-            dao.addItems(append.mapIndexed { i, t -> PlaylistItemRow(playlistId = id, trackId = t.id, position = existing.size + i) })
+            dao.addItems(append.mapIndexed { i, t -> PlaylistItemRow(playlistId = id, trackId = t.id, position = from + i) })
             dao.putPlaylist(row.changed())
             added = append.size
         }
@@ -372,14 +383,38 @@ class Library(private val context: Context, private val db: StratosDb, private v
         return added
     }
 
-    suspend fun deletePlaylist(id: String) = db.withTransaction {
-        dao.allPlaylists().filterNot { it.deleted }.forEach { row ->
+    /** Takes one song out of this phone's history. */
+    suspend fun forgetPlays(id: String) = db.withTransaction { dao.dropPlays(id); dao.dropDetails(id) }
+
+    /** What a deleted playlist needs to come back. */
+    class Deleted internal constructor(internal val row: PlaylistRow, internal val tracks: List<String>, internal val parents: List<String>) { val name get() = row.name }
+
+    suspend fun restorePlaylist(old: Deleted) {
+        db.withTransaction {
+            val rows = dao.allPlaylists().associateBy { it.id }
+            val at = maxOf(old.row.updatedAt, rows[old.row.id]?.updatedAt ?: 0L)
+            dao.putPlaylist(old.row.copy(updatedAt = at).changed())
+            dao.replaceItems(old.row.id, old.tracks)
+            for (id in old.parents) rows[id]?.takeIf { !it.deleted && !it.isPublic && old.row.id !in it.children.playlistIds() }?.let {
+                dao.putPlaylist(it.copy(children = AppJson.encodeToString(it.children.playlistIds() + old.row.id)).changed())
+            }
+        }
+        onChange()
+    }
+
+    suspend fun deletePlaylist(id: String): Deleted? = db.withTransaction {
+        val rows = dao.allPlaylists().filterNot { it.deleted }
+        val before = rows.firstOrNull { it.id == id }?.let { row ->
+            Deleted(row, dao.playlistTracksNow(id).tracks().map { it.id }, rows.filter { id in it.children.playlistIds() }.map { it.id })
+        }
+        rows.forEach { row ->
             val links = row.children.playlistIds()
             when {
                 row.id == id -> dao.putPlaylist(row.copy(deleted = true, children = "[]", rule = null, excluded = "[]").changed())
                 id in links -> dao.putPlaylist(row.copy(children = AppJson.encodeToString(links - id)).changed())
             }
         }
+        before
     }.also { onChange() }
 
     // Sync and edits use direct entries only. Never flatten a private child into an upload.
@@ -411,7 +446,7 @@ class Library(private val context: Context, private val db: StratosDb, private v
 
     suspend fun removeDownload(trackId: String) = withContext(Dispatchers.IO) {
         val saved = audioFile(trackId)
-        File(saved.path + ".part").delete()
+        Partial(saved).delete()
         saved.delete()
         File(saved.path + ".img").delete()
         dao.download(trackId)?.path?.let { File(it).delete() }
@@ -494,5 +529,31 @@ class Library(private val context: Context, private val db: StratosDb, private v
         dao.clearSaved(); dao.clearPlaylists(); dao.clearAllItems()
     }
 
-    companion object { const val DAY = 86_400_000L }
+    /**
+     * Makes the library on this phone ready for another account. Playlists get new IDs, because the old ones still belong to
+     * the account they came from. Returns old ID to new, for anything that points at them.
+     */
+    suspend fun adoptLibrary(): Map<String, String> = db.withTransaction {
+        dao.stopHistory()
+        dao.dropRemotePlays()
+        dao.dropRemovals()
+        dao.resendSaved()
+        val rows = dao.allPlaylists()
+        val ids = rows.filterNot { it.deleted }.associate { it.id to UUID.randomUUID().toString() }
+        for (row in rows) {
+            val id = ids[row.id]
+            if (id == null) dao.clearItems(row.id) else {
+                dao.moveItems(row.id, id)
+                dao.putPlaylist(row.copy(id = id, isPublic = false, children = AppJson.encodeToString(row.children.playlistIds().mapNotNull(ids::get))).changed())
+            }
+            dao.dropPlaylist(row.id)
+        }
+        ids
+    }
+
+    companion object {
+        const val DAY = 86_400_000L
+        const val MAX_SONGS = 2000
+        private const val FULL = "A playlist can hold up to 2,000 direct songs"
+    }
 }

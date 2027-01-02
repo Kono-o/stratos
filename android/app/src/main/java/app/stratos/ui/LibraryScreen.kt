@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -28,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import app.stratos.R
@@ -38,12 +40,16 @@ import app.stratos.data.Track
 fun LibraryScreen(padding: PaddingValues) {
     val shell = LocalShell.current
     val library = shell.library
-    val playlists = library.keep("playlists") { library.playlists }.watch(null).orEmpty()
-    val likes = library.keep("likes") { library.likes }.watch(null).orEmpty()
-    val albums = library.keep("albums") { library.albums }.watch(null).orEmpty()
-    val artists = library.keep("artists") { library.artists }.watch(null).orEmpty()
+    // Null until the first answer, so a full library never flashes "nothing here".
+    val knownPlaylists = library.keep("playlists") { library.playlists }.watch(null)
+    val playlists = knownPlaylists.orEmpty()
+    val knownLikes = library.keep("likes") { library.likes }.watch(null)
+    val knownAlbums = library.keep("albums") { library.albums }.watch(null)
+    val knownArtists = library.keep("artists") { library.artists }.watch(null)
+    val likes = knownLikes.orEmpty(); val albums = knownAlbums.orEmpty(); val artists = knownArtists.orEmpty()
     val downloads = library.keep("downloads") { library.downloads }.watch(null).orEmpty()
-    val downloaded = library.keep("downloadedTracks") { library.downloadedTracks }.watch(null).orEmpty()
+    val knownDownloads = library.keep("downloaded tracks") { library.downloadedTracks }.watch(null)
+    val downloaded = knownDownloads.orEmpty()
     val now = shell.player.now.watch(shell.player.now.value)
     val states = remember(downloads) { downloads.associateBy { it.trackId } }
     var query by rememberSaveable { mutableStateOf("") }
@@ -52,13 +58,17 @@ fun LibraryScreen(padding: PaddingValues) {
         if (shell.libraryTab == 4) offlineSongs(downloaded, states, filter, query) else emptyList()
     }
 
+    // Covers keep a sensible size on tablets and in landscape.
+    val across = (LocalConfiguration.current.screenWidthDp / 200).coerceIn(2, 5)
     Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
         PageTitle("Library") {
             if (shell.libraryTab == 2) IconKey(if (shell.libraryGrid) R.drawable.ic_list else R.drawable.ic_grid_view, if (shell.libraryGrid) "Show as a stack" else "Show covers") { shell.libraryGrid = !shell.libraryGrid }
             IconKey(R.drawable.ic_add, "Add music") { shell.sheet = Sheet.AddMusic }
         }
         Tabs(listOf("Playlists", "Songs", "Albums", "Artists", "Offline"), shell.libraryTab) { shell.libraryTab = it }
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(top = 16.dp, bottom = padding.calculateBottomPadding() + 20.dp)) {
+        // Each tab keeps its own place.
+        val places = List(5) { rememberLazyListState() }
+        LazyColumn(Modifier.weight(1f), places[shell.libraryTab], contentPadding = PaddingValues(top = 16.dp, bottom = padding.calculateBottomPadding() + 20.dp)) {
             when (shell.libraryTab) {
                 0 -> {
                     item("likes") {
@@ -70,31 +80,31 @@ fun LibraryScreen(padding: PaddingValues) {
                             }
                         }
                     }
-                    if (playlists.isEmpty()) item { Notice("Make your first playlist", "Collect songs from any source in one place. Playlists are private until you share them.", action = "New playlist") { shell.sheet = Sheet.NewPlaylist() } }
-                    else grid(playlists + null) { p, m -> if (p == null) NewPlaylist(m) else MiniDisc(p.id, p.name, "${count(p.count, "song")}${if (p.isPublic) ", public" else ""}", p.covers, m.presses { shell.go(PlaylistRoute(p.id)) }) }
+                    if (playlists.isEmpty()) { if (knownPlaylists != null) item { Notice("Make your first playlist", "Collect songs from any source in one place. Playlists are private until you share them.", action = "New playlist") { shell.sheet = Sheet.NewPlaylist() } } }
+                    else grid(playlists + null, across) { p, m -> if (p == null) NewPlaylist(m) else MiniDisc(p.id, p.name, "${count(p.count, "song")}${if (p.isPublic) ", public" else ""}", p.covers, m.presses { shell.go(PlaylistRoute(p.id)) }) }
                 }
-                1 -> if (likes.isEmpty()) item { Notice("Songs you like go here", "Tap the heart while something's playing to keep it.", action = "Find music") { shell.go(SearchRoute) } }
+                1 -> if (knownLikes == null) Unit else if (likes.isEmpty()) item { Notice("Songs you like go here", "Tap the heart while something's playing to keep it.", action = "Find music") { shell.go(SearchRoute) } }
                 else {
                     item("play") { PlayBar(likes, "${count(likes.size, "song")}, ${span(likes.sumOf { it.durationMs })}") }
                     songs(likes, now.track?.id, states, shell)
                 }
-                2 -> if (albums.isEmpty()) item { Notice("No saved albums yet", "Open an album and tap the heart to keep it here.", action = "Find albums") { shell.go(SearchRoute) } }
-                else if (shell.libraryGrid) grid(albums) { a, m -> val token = "grid ${a.id}"; Card(a.title, a.artist, 0.dp, { shell.open(a, token) }, m) { JewelCase(a.art, it.travels(token.takeIf { shell.lifted == token })) } }
+                2 -> if (knownAlbums == null) Unit else if (albums.isEmpty()) item { Notice("No saved albums yet", "Open an album and tap the heart to keep it here.", action = "Find albums") { shell.go(SearchRoute) } }
+                else if (shell.libraryGrid) grid(albums, across) { a, m -> val token = "grid ${a.id}"; Card(a.title, a.artist, 0.dp, { shell.open(a, token) }, m) { JewelCase(a.art, it.travels(token.takeIf { shell.lifted == token })) } }
                 else items(albums.size, { albums[it].id }) { i -> val a = albums[i]; Slab(a.title, a.artist, a.art, Modifier.padding(horizontal = Gutter).padding(bottom = 5.dp)) { shell.open(a) } }
-                3 -> if (artists.isEmpty()) item { Notice("No favourite artists yet", "Open an artist and tap Favourite. They'll show up here and on Home.", action = "Find artists") { shell.go(SearchRoute) } }
+                3 -> if (knownArtists == null) Unit else if (artists.isEmpty()) item { Notice("No artists yet", "Open an artist and tap Follow. They'll show up here and on Home.", action = "Find artists") { shell.go(SearchRoute) } }
                 else {
-                    val rows = artists.chunked(3)
+                    val rows = artists.chunked(across + 1)
                     items(rows.size, { rows[it].first().id }) { i ->
                         Row(Modifier.padding(horizontal = Gutter).padding(bottom = 16.dp), Arrangement.spacedBy(10.dp)) {
                             rows[i].forEach { a -> Portrait(a.name, a.art, Modifier.weight(1f), 30, 36) { shell.go(ArtistRoute(a.id)) } }
-                            repeat(3 - rows[i].size) { Spacer(Modifier.weight(1f)) }
+                            repeat(across + 1 - rows[i].size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
                 4 -> {
                     item("storage") { Panel(Modifier.padding(bottom = 8.dp)) { Storage(downloads.filter { it.state == "done" }.sumOf { it.bytes }) } }
-                    item { SettingRow("Import audio files", "Select one or more songs") { shell.importFiles() } }
-                    if (downloaded.isEmpty()) item { Notice("Nothing saved yet", "Save a song from YouTube Music to listen offline.") }
+                    item { SettingRow("Import audio files", "Select one or more songs", icon = R.drawable.ic_add) { shell.importFiles() } }
+                    if (knownDownloads == null) Unit else if (downloaded.isEmpty()) item { Notice("Nothing saved yet", "Save a song from YouTube Music to listen offline.") }
                     else {
                         item("find") {
                             Field(query, { query = it }, "Search offline music", Modifier.padding(horizontal = Gutter))
@@ -120,12 +130,12 @@ fun LibraryScreen(padding: PaddingValues) {
     }
 }
 
-private fun <T> LazyListScope.grid(list: List<T>, cell: @Composable (T, Modifier) -> Unit) {
-    val rows = list.chunked(2)
+private fun <T> LazyListScope.grid(list: List<T>, across: Int, cell: @Composable (T, Modifier) -> Unit) {
+    val rows = list.chunked(across)
     items(rows.size) { i ->
         Row(Modifier.padding(horizontal = Gutter).padding(top = 10.dp, bottom = 10.dp), Arrangement.spacedBy(14.dp)) {
             rows[i].forEach { cell(it, Modifier.weight(1f)) }
-            if (rows[i].size == 1) Spacer(Modifier.weight(1f))
+            repeat(across - rows[i].size) { Spacer(Modifier.weight(1f)) }
         }
     }
 }
@@ -142,7 +152,11 @@ fun LazyListScope.songs(list: List<Track>, playing: String?, states: Map<String,
                     state.progress < 0 -> "Saving…"
                     else -> "Waiting to save"
                 }
-                "failed" -> "Couldn't save. ${state.error ?: "Try again."}"
+                "failed" -> when {
+                    track.isLocal -> "File missing. Tap to import it again."
+                    state.error?.startsWith("Missing") == true -> "File incomplete. Tap to retry."
+                    else -> "Couldn't save. ${state.error ?: "Tap to retry."}"
+                }
                 else -> null
             },
             onMore = { shell.sheet = Sheet.TrackMenu(track) },

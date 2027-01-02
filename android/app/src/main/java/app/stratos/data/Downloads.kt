@@ -15,11 +15,16 @@ import app.stratos.source.Http
 import app.stratos.source.HttpError
 import app.stratos.source.await
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -52,13 +57,17 @@ class Downloads(private val context: Context, private val library: Library, priv
 
     internal val queueLock=Mutex()
     /** Returns how many tracks were queued. Tracks whose source doesn't allow copies are left out. */
-    suspend fun save(tracks: List<Track>, automatic:Boolean=false): Int = queueLock.withLock {
+    /** Songs are kept for Wi-Fi, and the phone isn't on it. */
+    val waitsForWifi get() = prefs.settings.value.wifiOnly &&
+        context.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered != false
+
+    suspend fun save(tracks: List<Track>, automatic:Boolean=false, anyNetwork:Boolean=false): Int = queueLock.withLock {
         check(!prefs.settings.value.offlineMode) { "Turn off offline mode to download songs" }
         val unique = tracks.filter { it.canSave && !it.isLocal }.distinctBy { it.id }
         val saved = unique.map { it.id }.chunked(400).flatMap { if(automatic) library.dao.knownDownloads(it) else library.dao.savedIds(it) }.toHashSet()
         val wanted = unique.filterNot { it.id in saved }
         library.remember(wanted)
-        val network = if (prefs.settings.value.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
+        val network = if (prefs.settings.value.wifiOnly && !anyNetwork) NetworkType.UNMETERED else NetworkType.CONNECTED
         wanted.forEach { track ->
             val started=System.currentTimeMillis()
             library.dao.putDownload(DownloadRow(track.id, "active", at = started))
@@ -175,9 +184,24 @@ internal fun ownsTransfer(row:DownloadRow?,started:Long):Boolean =
     row?.state=="active" && (started==0L || row.at==started)
 
 internal fun publishDownload(part:File,target:File) {
-    // The temporary file lives on the same volume. Never unlink a previous copy to make room.
-    if(target.exists()) throw IOException("A copy already exists. Remove it yourself before saving again.")
-    java.nio.file.Files.move(part.toPath(),target.toPath())
+    // The same song can already be there when the app stopped between moving the file and recording it.
+    if(target.length()==part.length() && target.exists()) { part.delete(); return }
+    // Otherwise what's there is the incomplete copy someone asked to have repaired. The swap is atomic and
+    // only happens once a complete file is ready, so a copy is never lost along the way.
+    java.nio.file.Files.move(part.toPath(),target.toPath(),
+        java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+}
+
+/** How long the whole song was when its first piece arrived. Pieces of two different encodings must never be joined. */
+internal class Partial(target:File) {
+    val file=File(target.path+".part")
+    private val note=File(target.path+".part.total")
+    val size get()=file.length()
+    var total:Long?
+        get()=runCatching { note.readText().toLong() }.getOrNull()
+        set(value) { if(value==null) note.delete() else note.writeText(value.toString()) }
+    fun matches(now:Long?)=total.let { it==null || now==null || it==now }
+    fun delete() { file.delete(); note.delete() }
 }
 
 internal fun fitsBudget(used:Long,next:Long,limitGiB:Int) =
@@ -210,14 +234,13 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         if(!ownsTransfer(dao.download(id),started)) return@withContext Result.success()
         if (Http.offline) return@withContext Result.retry()
         val target = graph.library.audioFile(id)
-        val part = File(target.path + ".part")
+        val part = Partial(target)
         try {
-            // Two at a time keeps the connection busy without crowding out playback or draining the battery.
-            slots.acquire()
-            try {
-                fetch(id, target, part, started)
-            } finally {
-                slots.release()
+            // A cancelled transfer can still be letting go of this file when its replacement starts.
+            transfers.getOrPut(id) { Mutex() }.withLock {
+                if(!ownsTransfer(dao.download(id),started)) return@withContext Result.success()
+                // Two at a time keeps the connection busy without crowding out playback or draining the battery.
+                slots.withPermit { fetch(id, target, part, started) }
             }
             Result.success()
         } catch (e: CancellationException) {
@@ -242,7 +265,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         }
     }
 
-    private suspend fun fetch(id: String, target: File, part: File, started:Long) {
+    private suspend fun fetch(id: String, target: File, part: Partial, started:Long) = coroutineScope {
         val graph = StratosApp.graph
         val dao = graph.library.dao
         val limit=graph.prefs.settings.value.downloadLimitGiB
@@ -253,11 +276,14 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         checkBudget(1)
         var canRestart = true
         while (true) {
-            val existing = if (part.exists()) part.length().coerceAtLeast(0) else 0L
+            val existing = part.size
             val builder = Request.Builder().url(graph.catalog.stream(id))
             if (existing > 0) builder.header("Range", "bytes=$existing-")
             var restart = false
-            downloadClient.newCall(builder.build()).await().use { response ->
+            val call = downloadClient.newCall(builder.build())
+            // Reading blocks, so a cancelled download has to hang up to stop.
+            val hangUp = launch(start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { call.cancel() } }
+            try { call.await().use { response ->
                 if (response.code == 416 && existing > 0) {
                     // The saved piece no longer matches the source. Start once from the beginning.
                     part.delete()
@@ -277,6 +303,11 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 if (response.code == 206 && !resumed) throw IOException("The source answered with an unexpected range")
                 val range = if (resumed) parseContentRange(response.header("Content-Range")) ?: throw IOException("The source sent an unreadable range") else null
                 if (range != null && range.start != existing) throw IOException("The source resumed from the wrong place")
+                if (range != null && !part.matches(range.total)) {
+                    part.delete()
+                    restart = true
+                    return@use
+                }
                 if (!resumed) part.delete()
                 val startAt = if (resumed) existing else 0L
                 val length = response.body.contentLength()
@@ -286,19 +317,20 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     length >= 0 -> startAt + length
                     else -> -1L
                 }
-                if(total>0) checkBudget(total)
+                if(total>0) { checkBudget(total); part.total=total }
                 var read = startAt
                 var shown = if (total > 0) (startAt * 100 / total).toInt().coerceIn(0, 100) else 0
                 if (total <= 0) dao.setProgress(id, -1)
                 else if (shown > 0) dao.setProgress(id, shown)
                 else if (!resumed && existing > 0) dao.setProgress(id, 0)
                 response.body.byteStream().use { input ->
-                    FileOutputStream(part, resumed).use { output ->
+                    FileOutputStream(part.file, resumed).use { output ->
                         val buffer = ByteArray(64 * 1024)
                         while (true) {
                             currentCoroutineContext().ensureActive()
                             val n = input.read(buffer)
                             if (n < 0) break
+                            currentCoroutineContext().ensureActive()
                             checkBudget(read+n)
                             output.write(buffer, 0, n)
                             read += n
@@ -316,8 +348,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 if (read == 0L) throw IOException("The download was empty")
                 if (total > 0 && read < total) throw IOException("The download was cut short")
                 if (total > 0 && read > total) throw IOException("The source sent more audio than it promised")
-                if (part.length() != read) throw IOException("The download didn't match the audio it received")
-            }
+                if (part.size != read) throw IOException("The download didn't match the audio it received")
+            } } finally { hangUp.cancel() }
             if (restart) {
                 if (!canRestart) throw IOException("The source refused to continue the download")
                 canRestart = false
@@ -325,14 +357,15 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             }
             break
         }
-        if (!part.exists() || part.length() == 0L) throw IOException("The download was empty")
+        if (part.size == 0L) throw IOException("The download was empty")
         graph.downloads.queueLock.withLock {
             if(!ownsTransfer(dao.download(id),started)) return@withLock
             val latest=graph.prefs.settings.value.downloadLimitGiB
-            if(latest>0 && !fitsBudget(dao.downloadedBytes(),part.length(),latest))
+            if(latest>0 && !fitsBudget(dao.downloadedBytes(),part.size,latest))
                 throw PermanentDownloadError("Download budget reached. Adjust it in Storage and privacy.")
             withContext(NonCancellable) {
-                publishDownload(part,target)
+                publishDownload(part.file,target)
+                part.delete()
                 dao.putDownload(DownloadRow(id, "done", 100, target.path, target.length(), System.currentTimeMillis()))
             }
         }
@@ -348,6 +381,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
     companion object {
         private const val MAX_ATTEMPTS = 4
         private val slots = Semaphore(2)
+        private val transfers = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
         private val downloadClient: OkHttpClient by lazy {
             // A long recording can outlast the default read limit between chunks on a weak connection.
             // Http.media keeps stream lookups and the audio on one address family, which YouTube requires.

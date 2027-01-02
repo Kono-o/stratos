@@ -66,9 +66,34 @@ class TuningTest {
             val partial=folder.resolve("song.part")
             partial.writeText("complete")
             publishDownload(partial,target)
-            partial.writeText("retry")
-            assertTrue(runCatching { publishDownload(partial,target) }.isFailure)
+            // The app stopped before recording the finished file, so the same song arrives again.
+            partial.writeText("complete")
+            publishDownload(partial,target)
             assertEquals("complete",target.readText())
+            assertFalse(partial.exists())
+            // Retrying a damaged copy replaces it only with the whole new file.
+            target.writeText("comp")
+            partial.writeText("complete")
+            publishDownload(partial,target)
+            assertEquals("complete",target.readText())
+            assertFalse(partial.exists())
+        } finally { folder.deleteRecursively() }
+    }
+
+    @Test fun piecesOfDifferentEncodingsAreNeverJoined() {
+        val folder=java.nio.file.Files.createTempDirectory("saved-music").toFile()
+        try {
+            val part=Partial(folder.resolve("song"))
+            assertTrue(part.matches(100))
+            part.file.writeText("half")
+            part.total=100
+            assertEquals(4L,part.size)
+            assertTrue(Partial(folder.resolve("song")).matches(100))
+            assertTrue(part.matches(null))
+            assertFalse(part.matches(101))
+            part.delete()
+            assertEquals(0,folder.list()!!.size)
+            assertTrue(part.matches(101))
         } finally { folder.deleteRecursively() }
     }
 }

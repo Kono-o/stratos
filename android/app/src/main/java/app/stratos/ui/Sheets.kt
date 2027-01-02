@@ -1,5 +1,6 @@
 package app.stratos.ui
 
+import kotlin.math.roundToInt
 import android.content.Intent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import app.stratos.Messages
 import app.stratos.R
 import app.stratos.data.playlistIds
 import app.stratos.source.Lyrics
@@ -56,7 +58,13 @@ import app.stratos.source.YouTube
 fun Bottom(onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) = ModalBottomSheet(
     onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), shape = RoundedCornerShape(topStart = Corner.Sheet, topEnd = Corner.Sheet), containerColor = Ink.Panel, contentColor = Ink.Text,
     scrimColor = Color(0xB3000000), dragHandle = { Grip() },
-) { Column(Modifier.verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding().padding(bottom = 16.dp), content = content) }
+) {
+    Box {
+        Column(Modifier.verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding().padding(bottom = 16.dp), content = content)
+        // A sheet has its own window in front of the app, where the usual message would go unseen.
+        Messages(Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding().padding(bottom = 16.dp))
+    }
+}
 
 @Composable
 private fun Grip() = Canvas(Modifier.padding(top = 12.dp, bottom = 16.dp).size(38.dp, 3.dp)) { drawRoundRect(Ink.Faint.copy(alpha = .5f), cornerRadius = CornerRadius.Zero) }
@@ -105,31 +113,17 @@ private fun TrackMenu(sheet: Sheet.TrackMenu) {
             Text("${t.artist}, from ${t.source}", Modifier.padding(top = 3.dp), Ink.Soft, style = Type.Small, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
-    sheet.inheritedIn?.let { parent ->
-        MatchExplanation(parent, t.id)
-        Item(R.drawable.ic_close, "Hide in this playlist", done {
-            shell.act("Hidden here · Restore in Linked playlists") { shell.library.exclude(parent, t.id, true) }
-        })
-        Item(R.drawable.ic_playlist_add, "Keep as a direct song", done {
-            shell.act("Kept in this playlist") { shell.library.addToPlaylist(parent, listOf(t)) }
-        })
-    }
-    if (t.isLocal) Item(R.drawable.ic_edit, "Edit song details") { shell.sheet = Sheet.EditTags(t) }
-    if (t.id.startsWith("yt:") && shell.cloud.session.watch(null) != null) Item(R.drawable.ic_person, "Send song") {
-        shell.sheet = Sheet.Send(app.stratos.cloud.MusicRef("track", t.id, t.title, t.artist))
-    }
     val privacy = shell.graph.prefs.privacy
     val incognito = privacy.session.watch(privacy.session.value).active
-    if(!incognito && !t.isEpisode && t.artist.isNotBlank()) {
-        val prefs=shell.graph.prefs
-        val artist=t.artistKey()
-        val likedArtist=artist in prefs.settings.watch(prefs.settings.value).favoriteArtists
-        Item(R.drawable.ic_person,if(likedArtist)"Stop prioritizing ${t.artist}" else "Recommend more from ${t.artist}",done {
-            prefs.update { s -> s.copy(
-                favoriteArtists=if(likedArtist)s.favoriteArtists-artist else (s.favoriteArtists+artist).toList().takeLast(500).toSet(),
-                hiddenArtists=s.hiddenArtists-artist) }
-        })
-    }
+    Item(if (liked) R.drawable.ic_favorite_fill else R.drawable.ic_favorite, if (liked) "Unlike" else "Like", done {
+        shell.act {
+            shell.library.setLiked(t, !liked)
+            if (liked) shell.graph.say("Removed from Liked songs", "Undo") { shell.act { shell.library.setLiked(t, true) } }
+        }
+    })
+    Item(R.drawable.ic_playlist_play, "Play next", done { shell.player.playNext(t); shell.graph.say("Playing next") })
+    Item(R.drawable.ic_queue_music, "Add to queue", done { shell.player.enqueue(listOf(t)); shell.graph.say("Added to queue") })
+    Item(R.drawable.ic_playlist_add, "Add to playlist") { shell.sheet = Sheet.AddTo(listOf(t)) }
     if(t.isEpisode) t.showId?.let { id ->
         Item(R.drawable.ic_album,"Open show · ${t.artist}",done { shell.go(ShowRoute(id,t.artist)) })
         if(shell.player.now.value.track?.id==t.id) t.chapters.forEach { chapter ->
@@ -151,12 +145,50 @@ private fun TrackMenu(sheet: Sheet.TrackMenu) {
             prefs.update { it.copy(bookmarks=it.bookmarks+(t.id to marks.dropLast(1))) }
         }
     }
-    Item(R.drawable.ic_history, if (incognito) "End incognito" else "Start incognito", done { shell.setPrivate(!incognito) })
-    Item(R.drawable.ic_info, "Song info") { shell.sheet = Sheet.Info(t) }
-    Item(R.drawable.ic_link, "Linked songs") { shell.sheet = Sheet.LinkSongs(t) }
-    Item(if (liked) R.drawable.ic_favorite_fill else R.drawable.ic_favorite, if (liked) "Unlike" else "Like", done { shell.act { shell.library.setLiked(t, !liked) } })
-    Item(R.drawable.ic_playlist_play, "Play next", done { shell.player.playNext(t); shell.graph.say("Playing next") })
-    Item(R.drawable.ic_queue_music, "Add to queue", done { shell.player.enqueue(listOf(t)); shell.graph.say("Added to queue") })
+    sheet.inheritedIn?.let { parent ->
+        MatchExplanation(parent, t.id)
+        Item(R.drawable.ic_close, "Hide in this playlist", done {
+            shell.act("Hidden here · Restore in Linked playlists") { shell.library.exclude(parent, t.id, true) }
+        })
+        Item(R.drawable.ic_playlist_add, "Keep as a direct song", done {
+            shell.act("Kept in this playlist") { shell.library.addToPlaylist(parent, listOf(t)) }
+        })
+    }
+    if (sheet.playlist != null) {
+        fun edit(change: (MutableList<app.stratos.data.Track>) -> Unit) = done {
+            shell.act { shell.library.editPlaylistTracks(sheet.playlist) { tracks ->
+                check(tracks.getOrNull(sheet.index)?.id == t.id) { "This playlist changed. Open the song again." }
+                change(tracks)
+            } }
+        }
+        if (sheet.index > 0) Item(R.drawable.ic_drag_indicator, "Move to top", edit { it.add(0, it.removeAt(sheet.index)) })
+        Item(R.drawable.ic_close, "Remove from this playlist", done {
+            shell.act {
+                shell.library.editPlaylistTracks(sheet.playlist) { tracks ->
+                    check(tracks.getOrNull(sheet.index)?.id == t.id) { "This playlist changed. Open the song again." }
+                    tracks.removeAt(sheet.index)
+                }
+                shell.graph.say("Removed from this playlist", "Undo") {
+                    shell.act { shell.library.editPlaylistTracks(sheet.playlist) { it.add(sheet.index.coerceAtMost(it.size), t) } }
+                }
+            }
+        })
+    }
+    when {
+        t.isLocal -> {
+            // Nothing can bring an imported file back, so it takes a second tap.
+            var sure by remember { mutableStateOf(false) }
+            Item(R.drawable.ic_delete, if (sure) "Tap again to delete from phone" else "Delete from phone") {
+                if (sure) done { shell.act("Deleted") { shell.graph.downloads.remove(t.id) } }() else sure = true
+            }
+        }
+        saved != null -> Item(R.drawable.ic_delete, if (saved.state == "done") "Remove offline copy" else "Cancel saving", done { shell.act { shell.graph.downloads.remove(t.id) } })
+        t.canSave -> Item(R.drawable.ic_download, "Save offline", done { shell.save(listOf(t)) })
+        else -> Item(R.drawable.ic_cloud_off, "Streaming only. The artist hasn't allowed copies.", {})
+    }
+    if (sheet.fromHistory) Item(R.drawable.ic_delete, "Remove from history", done { shell.act("Removed from this phone's history") { shell.library.forgetPlays(t.id) } })
+    t.artistId?.let { Item(R.drawable.ic_person, "Go to artist", done { shell.go(ArtistRoute(it)) }) }
+    t.albumId?.let { Item(R.drawable.ic_album, "Go to album", done { shell.go(AlbumRoute(it)) }) }
     if (!t.isEpisode && t.id.startsWith("yt:")) Item(R.drawable.ic_shuffle, "Start song radio", done {
         shell.graph.say("Finding songs like ${t.title}")
         shell.act {
@@ -166,26 +198,24 @@ private fun TrackMenu(sheet: Sheet.TrackMenu) {
             shell.playerOpen = true
         }
     })
-    Item(R.drawable.ic_playlist_add, "Add to playlist") { shell.sheet = Sheet.AddTo(listOf(t)) }
-    if (sheet.playlist != null) {
-        fun edit(change: (MutableList<app.stratos.data.Track>) -> Unit) = done {
-            shell.act { shell.library.editPlaylistTracks(sheet.playlist) { tracks ->
-                check(tracks.getOrNull(sheet.index)?.id == t.id) { "This playlist changed. Open the song again." }
-                change(tracks)
-            } }
-        }
-        if (sheet.index > 0) Item(R.drawable.ic_drag_indicator, "Move to top", edit { it.add(0, it.removeAt(sheet.index)) })
-        Item(R.drawable.ic_close, "Remove from this playlist", edit { it.removeAt(sheet.index) })
+    if (t.id.startsWith("yt:") && shell.cloud.session.watch(null) != null) Item(R.drawable.ic_person, "Send song") {
+        shell.sheet = Sheet.Send(app.stratos.cloud.MusicRef("track", t.id, t.title, t.artist))
     }
-    when {
-        t.isLocal -> Item(R.drawable.ic_delete, "Delete from phone", done { shell.act("Deleted") { shell.graph.downloads.remove(t.id) } })
-        saved != null -> Item(R.drawable.ic_delete, if (saved.state == "done") "Remove offline copy" else "Cancel saving", done { shell.act { shell.graph.downloads.remove(t.id) } })
-        t.canSave -> Item(R.drawable.ic_download, "Save offline", done { shell.save(listOf(t)) })
-        else -> Item(R.drawable.ic_cloud_off, "Streaming only. The artist hasn't allowed copies.", {})
+    Item(R.drawable.ic_info, "Song info") { shell.sheet = Sheet.Info(t) }
+    if (t.isLocal) Item(R.drawable.ic_edit, "Edit song details") { shell.sheet = Sheet.EditTags(t) }
+    Item(R.drawable.ic_link, "Linked songs") { shell.sheet = Sheet.LinkSongs(t) }
+    if(!incognito && !t.isEpisode && t.artist.isNotBlank()) {
+        val prefs=shell.graph.prefs
+        val artist=t.artistKey()
+        val likedArtist=artist in prefs.settings.watch(prefs.settings.value).favoriteArtists
+        Item(R.drawable.ic_person,if(likedArtist)"Stop prioritizing ${t.artist}" else "Recommend more from ${t.artist}",done {
+            prefs.update { s -> s.copy(
+                favoriteArtists=if(likedArtist)s.favoriteArtists-artist else (s.favoriteArtists+artist).toList().takeLast(500).toSet(),
+                hiddenArtists=s.hiddenArtists-artist) }
+        })
     }
-    t.artistId?.let { Item(R.drawable.ic_person, "Go to artist", done { shell.go(ArtistRoute(it)) }) }
-    t.albumId?.let { Item(R.drawable.ic_album, "Go to album", done { shell.go(AlbumRoute(it)) }) }
     t.page?.takeIf { it.startsWith("https://") }?.let { Item(R.drawable.ic_open_in_new, "Open source page", done { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, it.toUri())) } }) }
+    Item(R.drawable.ic_history, if (incognito) "End incognito" else "Start incognito", done { shell.setPrivate(!incognito) })
 }
 
 @Composable
@@ -246,7 +276,10 @@ private fun EditPlaylist(id: String) {
     Column(Modifier.padding(horizontal = Gutter, vertical = 14.dp), Arrangement.spacedBy(10.dp)) {
         Action("Save", Modifier.fillMaxWidth(), enabled = name.isNotBlank()) { shell.sheet = null; shell.act { shell.library.editPlaylist(id) { it.copy(name = name.trim(), description = about.trim(), isPublic = public) } } }
         Action(if (sure) "Tap again to delete" else "Delete playlist", Modifier.fillMaxWidth(), R.drawable.ic_delete, primary = false) {
-            if (!sure) sure = true else { shell.sheet = null; shell.nav.popBackStack(); shell.act("Playlist deleted") { shell.library.deletePlaylist(id) } }
+            if (!sure) sure = true else { shell.sheet = null; shell.nav.popBackStack(); shell.act {
+                val old = shell.library.deletePlaylist(id) ?: return@act
+                shell.graph.say("Deleted ${old.name}", "Undo") { shell.act { shell.library.restorePlaylist(old) } }
+            } }
         }
     }
 }
@@ -256,7 +289,7 @@ private fun AddMusic() {
     val shell = LocalShell.current
     Text("Add music", Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp), style = Type.Section)
     SettingRow("New playlist", icon = R.drawable.ic_playlist_add) { shell.sheet = Sheet.NewPlaylist() }
-    SettingRow("Import audio files", "Copy music from this device") { shell.importFiles() }
+    SettingRow("Import audio files", "Copy music from this device", icon = R.drawable.ic_add) { shell.importFiles() }
     SettingRow("Add from a link", "A YouTube Music song, album or playlist", icon = R.drawable.ic_link) { shell.sheet = Sheet.Link() }
 }
 
@@ -273,34 +306,44 @@ private fun AddLink(start: String) {
         Text("Paste a YouTube Music song, album or playlist link.", color = Ink.Soft, style = Type.Body)
         Field(link, { link = it.trim() }, "https://", keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri))
         problem?.let { Text(it, style = Type.Body) }
-        Action(if (busy) "Looking it up" else "Add to library", Modifier.fillMaxWidth(), enabled = (video != null || playlist) && !busy) {
+        fun look(add: Boolean) {
             busy = true; problem = null
-            shell.scope.launchCatching({ problem = explain(it); busy = false }) {
+            // The sheet may be closed, or replaced, before the answer arrives. Then nothing should open or close by itself.
+            fun waiting() = shell.sheet is Sheet.Link
+            shell.scope.launchCatching({ problem = explain(it); busy = false; if (!waiting()) shell.graph.say(explain(it)) }) {
                 if (playlist) {
                     val (album) = shell.catalog.linkAlbum(link)
-                    shell.library.setSaved(album, true)
-                    shell.sheet = null
-                    shell.open(album)
-                    shell.graph.say("Added ${album.title}")
+                    if (add) shell.library.setSaved(album, true)
+                    if (waiting()) { shell.sheet = null; shell.open(album) }
+                    if (add) shell.graph.say("Added ${album.title}")
                 } else {
                     val (track) = shell.catalog.resolve(link)
-                    shell.library.setLiked(track, true)
-                    shell.sheet = null
-                    shell.libraryTab = 1
-                    shell.graph.say("Added ${track.title}")
+                    if (add) shell.library.setLiked(track, true) else if (waiting()) { shell.player.play(listOf(track)); shell.playerOpen = true }
+                    if (waiting()) { shell.sheet = null; if (add) shell.libraryTab = 1 }
+                    if (add) shell.graph.say("Added ${track.title} to Liked songs")
                 }
             }
         }
+        Action(if (busy) "Looking it up" else if (playlist) "Open" else "Play", Modifier.fillMaxWidth(), enabled = (video != null || playlist) && !busy) { look(false) }
+        Action(if (playlist) "Add to library" else "Add to Liked songs", Modifier.fillMaxWidth(), primary = false, enabled = (video != null || playlist) && !busy) { look(true) }
     }
 }
 
 @Composable
 private fun SleepTimer() {
     val shell = LocalShell.current
-    val at = shell.player.now.watch(shell.player.now.value).sleepAt
+    val now = shell.player.now.watch(shell.player.now.value)
+    val at = now.sleepAt
+    var minutes by remember { mutableStateOf(30f) }
+    val length = minutes.roundToInt()
     Text("Sleep timer", Modifier.padding(horizontal = Gutter).padding(bottom = 8.dp), style = Type.Section)
-    listOf(15, 30, 45, 60).forEach { m -> Item(R.drawable.ic_timer, "$m minutes") { shell.player.setSleep(m); shell.sheet = null; shell.graph.say("Music stops in $m minutes") } }
-    if (at != null) Item(R.drawable.ic_close, "Turn off (${span(at - System.currentTimeMillis() + 59_000)} left)") { shell.player.setSleep(null); shell.sheet = null }
+    if (at != null || now.sleepAtEnd) Item(R.drawable.ic_close, if (at == null) "Turn off (stops after this song)" else "Turn off (${span(at - android.os.SystemClock.elapsedRealtime() + 59_000)} left)") { shell.player.setSleep(null); shell.sheet = null }
+    if (now.track != null) Item(R.drawable.ic_timer, if (now.track.isEpisode) "At the end of this episode" else "At the end of this song") { shell.player.setSleepAtEnd(); shell.sheet = null; shell.graph.say("Music stops after this one") }
+    Column(Modifier.padding(horizontal = Gutter, vertical = 10.dp)) {
+        Text("In ${span(length * 60_000L)}", style = Type.Row)
+        Slide(minutes, { minutes = (it / 5).roundToInt() * 5f }, 5f..180f, "Minutes until the music stops")
+        Action("Start", Modifier.fillMaxWidth().padding(top = 6.dp)) { shell.player.setSleep(length); shell.sheet = null; shell.graph.say("Music stops in ${span(length * 60_000L)}") }
+    }
 }
 
 @Composable
@@ -383,7 +426,7 @@ private fun SongInfo(sheet: Sheet.Info) {
             action = "Turn on",
         ) { prefs.update { it.copy(metadata = true) } }
     } else when {
-        looking -> Text("Looking up details", Modifier.padding(horizontal = Gutter).padding(top = 16.dp), Ink.GlowSoft, style = Type.Small)
+        looking -> Text("Looking up details", Modifier.padding(horizontal = Gutter).padding(top = 16.dp), Ink.Soft, style = Type.Small)
         problem != null -> Text("Couldn't fetch details: $problem", Modifier.padding(horizontal = Gutter).padding(top = 16.dp), Ink.Soft, style = Type.Small)
     }
 
@@ -437,7 +480,7 @@ private fun SongInfo(sheet: Sheet.Info) {
 
     InfoHeading("Lyrics")
     if (!settings.lyrics) {
-        InfoLine("Lyrics", "Turned off in Sound settings")
+        InfoLine("Lyrics", "Turned off in YouTube Music settings")
     } else {
         val key = "lyrics:${track.id}:${settings.lyricLibraries.sorted()}"
         val load = load(key) { java.util.Optional.ofNullable(shell.graph.lyrics.find(track, settings.lyricLibraries)) }

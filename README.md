@@ -111,12 +111,13 @@ Use **Library → Offline** to search local song metadata or filter by download 
 
 - Choose **Linked songs** in a song’s menu. Add partners from your queue or library, use **Up** to set their order, then save. Groups are stored on this device. A new queue groups complete sets, preserves intentional duplicates and leaves unmatched songs available. Choosing a song directly starts at that song. Manual reordering and skipping can override grouping.
 - **Settings → Sound** controls linked playback and balanced shuffle. Balanced shuffle spaces out artists by one to five positions where possible. The player’s shuffle button rearranges upcoming songs and keeps the current group playing. Turning shuffle off restores the remaining songs to their original order.
+- Swipe the player artwork to change songs. Starting new music keeps the queue you had, and **Undo** in **Queue** brings it back.
 - Open **Queue** in the player to pin upcoming songs or reshuffle the sections between pins. Manually added and repositioned songs are pinned automatically. Pinning one song in an intact linked group keeps that group in place during shuffle. Refresh offers library matches, discovery, forgotten favorites or online radio. The undo arrow restores recent edits until playback moves to another song. Clear removes all upcoming songs, including pins.
 - **Incognito** in Settings or the song menu pauses listening and search history until you turn it off or the app process ends. It keeps the last public resume point until you start a new public queue. Providers can still receive requests, Android may display playback information, and explicit actions like likes, downloads and messages still work.
 
 ## Player and lyrics
 
-Swipe the player artwork or choose **Bloom** in Settings → Look for a moving cover with light and depth that respond to playback. The animation runs locally using the album image.
+Tap the player artwork or choose **Bloom** in Settings → Look for a moving cover with light and depth that respond to playback. The animation runs locally using the album image.
 
 Settings → YouTube Music lets you choose lyrics libraries. LRCLIB is the default. Optional adapters include lrc.red, BiniLyrics (now served by lrc.red), BetterLyrics, LyricsPlus, Unison and KuGou. BetterLyrics requires a personal key for uncached requests. The app compares available matches and favours complete timing. Tap a line to seek. Use − and + to adjust timing by 100 ms and tap the number to reset.
 

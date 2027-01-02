@@ -135,7 +135,7 @@ private fun Rooms(padding: PaddingValues) {
                 waiting?.let { item ->
                     val data=item.data
                     SettingRow("Replace queue with ${data.tracks.size} tracks",
-                        "${data.tracks[data.index].title} · ${clock(data.positionMs)} · "+if(data.playing)"Resume here" else "Load paused") {
+                        "${data.tracks.getOrNull(data.index)?.title ?: "Your queue"} · ${clock(data.positionMs)} · "+if(data.playing)"Resume here" else "Load paused") {
                         shell.act { shell.player.receiveQueue(item); waiting=null }
                     }
                     SettingRow("Discard waiting queue"){ shell.act { cloud.claimQueue(item); waiting=null } }

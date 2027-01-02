@@ -10,6 +10,7 @@ import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.Upsert
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
@@ -88,6 +89,7 @@ data class LyricsRow(
 
 data class PlaylistSummary(val excluded: String, val rule: String?, val children: String, val id: String, val name: String, val isPublic: Boolean, val count: Int, val updatedAt: Long)
 data class PlaylistCover(val playlistId: String, val json: String)
+data class SavedStamp(val kind: String, val itemId: String, val at: Long, val dirty: Boolean)
 data class SlotTotal(val slot: Long, val ms: Long)
 
 @Dao
@@ -104,7 +106,8 @@ interface StratosDao {
     suspend fun episodeBackup():List<EpisodeProgress>
     @Query("DELETE FROM episodes") suspend fun clearEpisodes()
 
-    @Upsert suspend fun putTracks(rows: List<TrackRow>)
+    // An upsert raises and catches an error for every row that exists, which adds up over thousands of songs.
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putTracks(rows: List<TrackRow>)
     @Query("SELECT json FROM tracks WHERE id = :id") suspend fun track(id: String): String?
     @Query("SELECT * FROM tracks WHERE id IN (:ids)") suspend fun trackRows(ids: List<String>): List<TrackRow>
     @Query("UPDATE tracks SET json = :json, search = :search WHERE id = :id") suspend fun updateTrackRow(id: String, json: String, search: String)
@@ -141,8 +144,9 @@ interface StratosDao {
 
     @Query("SELECT * FROM saved WHERE kind = :kind AND removed = 0 ORDER BY at DESC") fun saved(kind: String): Flow<List<SavedRow>>
     @Query("SELECT * FROM saved WHERE dirty = 1") suspend fun dirtySaved(): List<SavedRow>
-    @Query("SELECT * FROM saved") suspend fun allSaved(): List<SavedRow>
-    @Upsert suspend fun putSaved(rows: List<SavedRow>)
+    @Query("SELECT kind, itemId, at, dirty FROM saved WHERE itemId NOT LIKE 'local:%'") suspend fun savedStamps(): List<SavedStamp>
+    @Query("SELECT at FROM saved WHERE kind = :kind AND itemId = :id") suspend fun savedAt(kind: String, id: String): Long?
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putSaved(rows: List<SavedRow>)
     @Query("DELETE FROM saved WHERE kind = :kind AND itemId = :id") suspend fun dropSaved(kind: String, id: String)
 
     @Query(
@@ -173,6 +177,7 @@ interface StratosDao {
     @Query("DELETE FROM playlists WHERE id = :id") suspend fun dropPlaylist(id: String)
     @Query("DELETE FROM playlist_items WHERE playlistId = :id") suspend fun clearItems(id: String)
     @Insert suspend fun addItems(rows: List<PlaylistItemRow>)
+    @Query("SELECT MAX(position) FROM playlist_items WHERE playlistId = :id") suspend fun lastPosition(id: String): Int?
 
     @Transaction
     suspend fun replaceItems(id: String, trackIds: List<String>) {
@@ -255,6 +260,11 @@ interface StratosDao {
     @Query("DELETE FROM lyrics WHERE trackId = :id") suspend fun forgetLyrics(id: String)
     @Upsert suspend fun putLyrics(row: LyricsRow)
 
+    @Query("DELETE FROM plays WHERE trackId = :id") suspend fun dropPlays(id: String)
+    @Query("DELETE FROM listens WHERE trackId = :id") suspend fun dropDetails(id: String)
+    @Query("UPDATE playlist_items SET playlistId = :to WHERE playlistId = :from") suspend fun moveItems(from: String, to: String)
+    @Query("DELETE FROM saved WHERE removed = 1") suspend fun dropRemovals()
+    @Query("UPDATE saved SET dirty = 1") suspend fun resendSaved()
     @Query("DELETE FROM saved WHERE itemId NOT LIKE 'local:%'") suspend fun clearSaved()
     @Query("DELETE FROM playlists") suspend fun clearPlaylists()
     @Query("DELETE FROM playlist_items") suspend fun clearAllItems()

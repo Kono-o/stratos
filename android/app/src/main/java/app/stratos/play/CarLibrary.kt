@@ -23,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal fun <T> List<T>.carPage(page: Int, size: Int): List<T> {
     if (page < 0 || size <= 0) return emptyList()
@@ -69,6 +70,14 @@ internal open class CarLibrary(private val graph: Graph, private val scope: Coro
     }
 
     private suspend fun search(query: String) = available(library.search(query.take(200)))
+
+    /** Asked for something that isn't in the library: look it up. */
+    private suspend fun online(query: String, generation: Long): List<Track> {
+        if (graph.prefs.settings.value.offlineMode) return emptyList()
+        val found = withTimeoutOrNull(8_000) { graph.catalog.search(query).first { it.pending == 0 } }?.tracks.orEmpty().take(20)
+        if (found.isNotEmpty() && graph.prefs.privacy.canRecord(generation)) library.remember(found)
+        return available(found)
+    }
 
     private suspend fun songs(source: String): List<Track> = available(when {
         source == "likes" -> library.likes.first()
@@ -136,12 +145,26 @@ internal open class CarLibrary(private val graph: Graph, private val scope: Coro
             val id = request.mediaId.substringAfter('|')
             val voice = request.requestMetadata.searchQuery?.trim()?.take(200)
             val generation = graph.prefs.privacy.session.value
+            // "Play music", without saying what: carry on, or start with something they like.
+            if (voice?.isEmpty() == true && '|' !in request.mediaId) {
+                val queue = graph.player.queue.value
+                if (queue.isNotEmpty()) {
+                    val index = graph.player.now.value.index.coerceIn(queue.indices)
+                    val at = graph.player.position.value
+                    graph.player.acceptCarQueue(queue, graph.player.offlineOnly, graph.player.collection)
+                    return@async MediaSession.MediaItemsWithStartPosition(queue.map { it.toMediaItem() }, index, at)
+                }
+                val choice = listOf("likes", "recent", "offline").firstNotNullOfOrNull { name -> songs(name).takeIf { it.isNotEmpty() } }
+                    ?: throw IllegalStateException("Nothing to play yet")
+                graph.player.acceptCarQueue(choice, graph.prefs.settings.value.offlineMode, null)
+                return@async MediaSession.MediaItemsWithStartPosition(choice.map { it.toMediaItem() }, 0, 0)
+            }
             val key = collection(source)
             val before = graph.prefs.settings.value
             val options = before.collections[key] ?: CollectionPlayback()
             val (tracks, position) = withContext(Dispatchers.Default) {
                 val items = when {
-                    !voice.isNullOrBlank() -> search(voice)
+                    !voice.isNullOrBlank() -> search(voice).ifEmpty { online(voice, generation.generation) }
                     source == "search" -> available(library.discoveryPool().map { it.track }.filter { it.id == id })
                     else -> songs(source)
                 }

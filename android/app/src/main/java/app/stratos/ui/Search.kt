@@ -122,7 +122,8 @@ private fun Browse(padding: PaddingValues) {
     val searches = shell.graph.prefs.settings.watch(shell.graph.prefs.settings.value).searches
     Column(Modifier.fillMaxSize()) {
         if (searches.isNotEmpty()) LazyRow(Modifier.padding(top = 12.dp), contentPadding = PaddingValues(horizontal = Gutter), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(searches.size, { searches[it] }) { i -> Key("Search for ${searches[i]}", Modifier.height(42.dp).animateItem(), onClick = { shell.query = searches[i] }) { Row(Modifier.padding(horizontal = 12.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) { Glyph(R.drawable.ic_history, tint = Ink.Faint, size = 17.dp); Text(searches[i], style = Type.Tab, maxLines = 1) } } }
+            items(searches.size, { searches[it] }) { i -> Key("Search for ${searches[i]}", Modifier.height(42.dp).animateItem(), onClick = { shell.query = searches[i] }) { Row(Modifier.padding(horizontal = 12.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) { Glyph(R.drawable.ic_history, tint = Ink.Faint, size = 17.dp); Text(searches[i], style = Type.Tab, maxLines = 1)
+                Glyph(R.drawable.ic_close, Modifier.clickable(role = Role.Button, onClickLabel = "Forget ${searches[i]}") { val gone = searches[i]; shell.graph.prefs.update { it.copy(searches = it.searches - gone) } }.padding(horizontal = 6.dp, vertical = 12.dp), Ink.Faint, 15.dp) } } }
             item("clear") { Text("Clear", Modifier.height(42.dp).clickable(role = Role.Button, onClickLabel = "Clear recent searches") { shell.graph.prefs.update { it.copy(searches = emptyList()) } }.padding(horizontal = 12.dp, vertical = 11.dp), Ink.Soft, style = Type.Tab) }
         }
         GenreDial(padding, Modifier.weight(1f))
@@ -355,5 +356,11 @@ fun Initial(name: String, modifier: Modifier = Modifier, big: Boolean = false, f
             drawRoundRect(heat(v * .75f).copy(alpha = .55f), Offset((c + .5f - .38f * v) * cell, (r + .5f - .38f * v) * cell), Size(cell * .76f * v, cell * .76f * v), CornerRadius.Zero)
         }
     }
-    Text(name.trim().take(1).uppercase(), color = Ink.Glow, style = Type.big(if (big) 50 else 23))
+    val first = remember(name) {
+        // One visible character, which for an emoji can be several.
+        val text = name.trim()
+        val end = android.icu.text.BreakIterator.getCharacterInstance().run { setText(text); next() }
+        if (end > 0) text.substring(0, end).uppercase() else ""
+    }
+    Text(first, color = Ink.Glow, style = Type.big(if (big) 50 else 23))
 }

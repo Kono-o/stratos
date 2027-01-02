@@ -190,7 +190,7 @@ fun AlbumScreen(id: String, padding: PaddingValues) {
                 detail = if (own && !album.isPlaylist) album.artist else null, onMore = { shell.sheet = Sheet.TrackMenu(t) },
             ) { shell.player.play(tracks, i, offline=fallback!=null, collectionId = "album:$id") }
         }
-        item("credit") { Text(listOfNotNull("From ${sourceLabel(id)}", (album.licence ?: tracks.firstOrNull()?.licence)?.let(::licenceName)).joinToString(", "), Modifier.padding(Gutter), Ink.Faint, style = Type.Small) }
+        item("credit") { Text(listOfNotNull("From ${sourceLabel(tracks.firstOrNull()?.id ?: "yt:")}", (album.licence ?: tracks.firstOrNull()?.licence)?.let(::licenceName)).joinToString(", "), Modifier.padding(Gutter), Ink.Faint, style = Type.Small) }
     }
 }
 
@@ -244,7 +244,7 @@ fun ArtistScreen(id: String, padding: PaddingValues) {
         if (page.tracks.isNotEmpty()) {
             item { SectionTitle("Popular", action = if (page.tracks.size > 5) (if (all) "Show less" else "Show all") else null, first = true) { all = !all } }
             val shown = if (all) page.tracks else page.tracks.take(5)
-            items(shown.size, { shown[it].id }) { i ->
+            items(shown.size, { "${shown[it].id} $it" }) { i ->
                 TrackRow(shown[i], number = i + 1, playing = now.track?.id == shown[i].id, detail = shown[i].genre, onMore = { shell.sheet = Sheet.TrackMenu(shown[i]) }) { shell.player.play(page.tracks, i) }
             }
         }
@@ -415,7 +415,7 @@ fun ChartScreen(genre: String, padding: PaddingValues) {
             Controls(tracks) { IconKey(R.drawable.ic_playlist_add, "Add all to a playlist", enabled = tracks.isNotEmpty(), size = 54.dp) { shell.sheet = Sheet.AddTo(tracks) } }
         }
         status(load, shell, key)
-        items(tracks.size, { tracks[it].id }) { i -> TrackRow(tracks[i], number = i + 1, playing = now.track?.id == tracks[i].id, onMore = { shell.sheet = Sheet.TrackMenu(tracks[i]) }) { shell.player.play(tracks, i) } }
+        items(tracks.size, { "${tracks[it].id} $it" }) { i -> TrackRow(tracks[i], number = i + 1, playing = now.track?.id == tracks[i].id, onMore = { shell.sheet = Sheet.TrackMenu(tracks[i]) }) { shell.player.play(tracks, i) } }
     }
 }
 
@@ -431,6 +431,6 @@ fun HistoryScreen(padding: PaddingValues) {
         }
         item { SettingRow("Listening stats", "See your top songs and Taste DNA", icon = R.drawable.ic_history) { shell.go(ListeningRoute()) } }
         if (tracks.isEmpty()) item { Notice("Nothing played yet", "Songs you listen to for more than ten seconds show up here.") }
-        items(tracks.size, { tracks[it].id }) { i -> TrackRow(tracks[i], playing = now.track?.id == tracks[i].id, onMore = { shell.sheet = Sheet.TrackMenu(tracks[i]) }) { shell.player.play(tracks, i) } }
+        items(tracks.size, { tracks[it].id }) { i -> TrackRow(tracks[i], playing = now.track?.id == tracks[i].id, onMore = { shell.sheet = Sheet.TrackMenu(tracks[i], fromHistory = true) }) { shell.player.play(tracks, i) } }
     }
 }

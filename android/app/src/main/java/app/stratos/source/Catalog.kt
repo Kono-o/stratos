@@ -54,7 +54,11 @@ class Catalog(private val library: Library, private val privacy: app.stratos.dat
     @Suppress("UNCHECKED_CAST")
     private suspend fun <T : Any> cached(key: String, load: suspend () -> T): T {
         shelves[key]?.let { (at, value) -> if (System.currentTimeMillis() - at < 30 * 60_000) return value as T }
-        return withContext(Dispatchers.IO) { load() }.also { shelves[key] = System.currentTimeMillis() to it }
+        return withContext(Dispatchers.IO) { load() }.also {
+            val now = System.currentTimeMillis()
+            shelves.values.removeIf { (at) -> now - at >= 30 * 60_000 }
+            shelves[key] = now to it
+        }
     }
 
     suspend fun trending(genre: String? = null): List<Track> =

@@ -2,6 +2,7 @@ package app.stratos.play
 
 import android.content.ComponentName
 import android.content.Context
+import android.os.SystemClock
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -13,8 +14,11 @@ import app.stratos.cloud.compensate
 import app.stratos.cloud.pollDelay
 import app.stratos.source.HttpError
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import app.stratos.data.Library
 import app.stratos.data.Pick
 import app.stratos.data.DiscoveryMode
@@ -27,6 +31,8 @@ import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -40,7 +46,10 @@ data class PlayerState(
     val shuffle: Boolean = false,
     val repeat: Int = Player.REPEAT_MODE_OFF,
     val durationMs: Long = 0,
+    /** On the clock that keeps counting while the phone sleeps, so changing the time of day can't move it. */
     val sleepAt: Long? = null,
+    /** Stop when this song ends, instead of at a time. */
+    val sleepAtEnd: Boolean = false,
 )
 
 internal suspend fun nextSaved(tracks:List<Track>,current:Int,saved:suspend (List<String>)->List<String>):Int? {
@@ -96,25 +105,59 @@ class PlayerController(private val context: Context, private val scope: Coroutin
     val position: StateFlow<Long> = positionState
     private var failures = 0
     private var retryId: String? = null
+    private var steadySince = 0L
 
+    private var connecting = false
+    /** Safe to call at any time. A session that failed to start, or went away, is opened again. */
     fun connect() {
-        if (controller != null) return
-        val future = MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java))).buildAsync()
+        if (controller != null || connecting) return
+        connecting = true
+        val gone = object : MediaController.Listener {
+            override fun onDisconnected(old: MediaController) {
+                if (controller !== old) return
+                controller = null
+                state.update { it.copy(playing = false, buffering = false) }
+            }
+        }
+        val future = MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java))).setListener(gone).buildAsync()
         future.addListener({
-            val c = runCatching { future.get() }.getOrNull() ?: return@addListener
+            connecting = false
+            val c = runCatching { future.get() }.getOrNull()
+            val actions = waiting.toList()
+            waiting.clear()
+            if (c == null) {
+                if (actions.isNotEmpty()) notify("Couldn't start the player. Try again.")
+                return@addListener
+            }
             controller = c
             c.addListener(listener)
             read(c)
-            waiting.forEach { it(c) }
-            waiting.clear()
+            actions.forEach { it(c) }
         }, MoreExecutors.directExecutor())
-        scope.launch(Dispatchers.Main) {
-            while (true) {
-                controller?.let { if (it.mediaItemCount > 0) { positionState.value = it.currentPosition.coerceAtLeast(0); if (it.isPlaying) trace() } }
-                state.value.sleepAt?.let { if (System.currentTimeMillis() >= it) { controller?.pause(); setSleep(null) } }
-                delay(250)
+        if (ticker == null) ticker = scope.launch(Dispatchers.Main) {
+            // Positions only move while something plays. Everything else arrives as an event.
+            state.map { it.playing || it.sleepAt != null }.distinctUntilChanged().collectLatest { active ->
+                while (active) {
+                    tick()
+                    delay(if (positionState.subscriptionCount.value > 0) 250 else 1000)
+                }
             }
         }
+    }
+    private var ticker: kotlinx.coroutines.Job? = null
+
+    private fun tick() {
+        controller?.let { c ->
+            if (c.mediaItemCount > 0) positionState.value = c.currentPosition.coerceAtLeast(0)
+            if (c.isPlaying) {
+                trace()
+                val now = SystemClock.elapsedRealtime()
+                // Only real progress clears a failure. A damaged file plays for an instant on every retry.
+                if (steadySince == 0L) steadySince = now
+                else if (now - steadySince > 5000) { failures = 0; retryId = null }
+            } else steadySince = 0L
+        }
+        state.value.sleepAt?.let { if (SystemClock.elapsedRealtime() >= it) { controller?.pause(); setSleep(null) } }
     }
 
     /** Loudness along the current track, filled in as it's heard. Zero means not heard yet. */
@@ -135,27 +178,33 @@ class PlayerController(private val context: Context, private val scope: Coroutin
     }
 
     private fun session(action: (MediaController) -> Unit) {
-        controller?.let(action) ?: waiting.add(action)
+        val c = controller
+        if (c != null) action(c) else { waiting.add(action); connect() }
     }
 
     private val listener = object : Player.Listener {
         override fun onPlayWhenReadyChanged(playWhenReady:Boolean, reason:Int) {
+            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) setSleep(null)
             val room = following.value ?: return
             if (!playWhenReady && room.playing && collection=="room:${room.id}") leaveRoom(room.id)
         }
         override fun onEvents(player: Player, events: Player.Events) = read(player)
         override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+            // New details for the song that's playing arrive this way too. That isn't a new song.
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && item != null && item.mediaId == state.value.track?.id) return
             resetUndo()
-            positionState.value = 0; tape.value = tapes[item?.mediaId] ?: FloatArray(TAPE)
+            positionState.value = controller?.currentPosition?.coerceAtLeast(0) ?: 0; tape.value = tapes[item?.mediaId] ?: FloatArray(TAPE)
             if (item?.mediaId != retryId) retryId = null
             extendIfNeeded()
         }
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if(isPlaying) extendIfNeeded()
-            if (isPlaying) { failures = 0; retryId = null }
         }
         override fun onPlayerError(error: PlaybackException) {
             val c = controller ?: return
+            steadySince = 0
+            // Nobody is listening, so leave it be. Pressing play tries again and reports what happens.
+            if (!c.playWhenReady) return
             val id = c.currentMediaItem?.mediaId ?: state.value.track?.id
             val title = state.value.track?.title ?: "this track"
             val index=c.currentMediaItemIndex
@@ -167,7 +216,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
                 val snapshot=queue.value
                 scope.launch(Dispatchers.Main) {
                     val next=nextSaved(snapshot,index) { library.dao.savedIds(it) }
-                    if(controller!==c || queue.value!==snapshot || c.currentMediaItemIndex!=index ||
+                    if(controller!==c || c.currentMediaItemIndex!=index ||
                         c.currentMediaItem?.mediaId!=id || !c.playWhenReady || c.playerError==null ||
                         following.value!=null || !prefs.settings.value.savedFallback) return@launch
                     if(next==null || next>=c.mediaItemCount || c.getMediaItemAt(next).mediaId!=snapshot[next].id) {
@@ -191,18 +240,16 @@ class PlayerController(private val context: Context, private val scope: Coroutin
             // second chance with a fresh lookup before treating it as a bad track.
             if (!offlineOnly && !settings.offlineMode && id != null && !id.startsWith("local:") && retryId != id) {
                 val resume=c.currentPosition.coerceAtLeast(0)
-                val snapshot=queue.value
                 retryId = id
                 try { StratosApp.graph.catalog.invalidate(id) } catch (_: Exception) { /* best effort; the retry still re-prepares */ }
                 scope.launch(Dispatchers.Main) {
                     delay(500)
                     val player = controller ?: return@launch
-                    if (player.currentMediaItem?.mediaId != id || !player.playWhenReady || player.isPlaying) return@launch
-                    if(player!==c || queue.value!==snapshot || player.currentMediaItemIndex!=index ||
-                        player.playerError==null || prefs.settings.value.offlineMode) return@launch
-                    player.seekTo(index,resume)
+                    // The queue may be edited meanwhile. What matters is that this song is still the one waiting.
+                    if (player !== c || player.currentMediaItem?.mediaId != id || !player.playWhenReady ||
+                        player.playerError == null || prefs.settings.value.offlineMode) return@launch
+                    player.seekTo(resume)
                     player.prepare()
-                    player.play()
                 }
                 return
             }
@@ -210,7 +257,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
             // Move past one bad track, but stop if several fail in a row: that's usually the connection.
             if (++failures < 3 && c.hasNextMediaItem()) {
                 notify("Couldn't play $title. Skipping to the next track.")
-                c.seekToNextMediaItem(); c.prepare(); c.play()
+                c.seekToNextMediaItem(); c.prepare()
             } else {
                 notify(if (offlineOnly) "Offline copy unavailable for $title" else "Couldn't play $title. Check your connection and try again.")
                 failures = 0
@@ -219,6 +266,8 @@ class PlayerController(private val context: Context, private val scope: Coroutin
     }
 
     private fun read(p: Player) {
+        if (p.playbackState == Player.STATE_ENDED && state.value.sleepAtEnd) setSleep(null)
+        if (p.mediaItemCount > 0) positionState.value = p.currentPosition.coerceAtLeast(0)
         val track = queue.value.getOrNull(p.currentMediaItemIndex)?.takeIf { it.id == p.currentMediaItem?.mediaId }
             ?: queue.value.firstOrNull { it.id == p.currentMediaItem?.mediaId }
         state.update {
@@ -277,7 +326,10 @@ class PlayerController(private val context: Context, private val scope: Coroutin
             if (prefs.privacy.session.value != request) return@launch
             session { c ->
                 saveJob?.cancel()
+                val arranged = undo.available || pinned.value.any { it > c.currentMediaItemIndex }
+                keepQueue(c)
                 resetUndo()
+                if (arranged && replaced != null) StratosApp.graph.say("Your queue was replaced", "Undo") { undoQueueEdit() }
                 pickReasons.value=priority.associateWith { if(settings.shufflePriority==1) "Unplayed" else "Last heard over 30 days ago" }
                 queueVersion++
                 collection = collectionId
@@ -335,6 +387,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
         following.value?.let { if (collectionId!="room:${it.id}") leaveRoom(it.id) }
         playRequest?.cancel()
         saveJob?.cancel()
+        controller?.let(::keepQueue)
         resetUndo()
         pickReasons.value=emptyMap()
         queueVersion++
@@ -442,14 +495,17 @@ class PlayerController(private val context: Context, private val scope: Coroutin
         if (queue.value.isEmpty()) return play(tracks)
         val version = queueVersion
         scope.launch(Dispatchers.Main) {
-            if ((offlineOnly || prefs.settings.value.offlineMode) && tracks.any { library.dao.download(it.id)?.state != "done" }) {
-                notify("This queue only plays offline copies. Save the song first.")
+            val streamed = (offlineOnly || prefs.settings.value.offlineMode) && tracks.any { library.dao.download(it.id)?.state != "done" }
+            if (streamed && prefs.settings.value.offlineMode) {
+                notify("Offline mode is on, and this isn't saved on your phone.")
                 return@launch
             }
             if (!prefs.privacy.active) library.remember(tracks)
             session { c ->
                 if (version != queueVersion) return@session
                 val before = snapshot(c) ?: return@session
+                // Asking for a song that isn't saved means streaming it, even in a queue that started offline.
+                if (streamed) offlineOnly = false
                 val at = if (next) QueueOrder.afterGroup(before.tracks, before.current, links) else before.tracks.size
                 val additions = QueueOrder.plan(tracks, links, false, false).map(tracks::get)
                 applyEdit(c, before, before.insert(at, additions, next)) {
@@ -464,12 +520,44 @@ class PlayerController(private val context: Context, private val scope: Coroutin
         if (queue.value.none { it.id == track.id }) return
         queue.update { list -> list.map { if (it.id == track.id) track else it } }
         state.update { if (it.track?.id == track.id) it.copy(track = track) else it }
+        refreshed.tryEmit(track)
     }
+    /** Songs whose details changed, for the service to show on the lock screen too. */
+    internal val refreshed = MutableSharedFlow<Track>(extraBufferCapacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     fun resetUndo() {
         undo.clear()
-        undoState.value = false
+        offerUndo()
         dragging = false
+    }
+
+    /** The queue before this one, so starting something new never throws away one you put together. */
+    private var replaced: app.stratos.data.SavedQueue? = null
+    private fun offerUndo() { undoState.value = undo.available || replaced != null }
+    fun forgetQueues() { replaced = null; resetUndo() }
+    private fun keepQueue(c: MediaController) {
+        if (collection?.startsWith("room:") == true) return
+        val old = snapshot(c) ?: return
+        replaced = app.stratos.data.SavedQueue(old.tracks, old.current, c.currentPosition.coerceAtLeast(0), old.ranks, old.pins, offlineOnly, collection)
+    }
+    private fun bringBack(c: MediaController) {
+        val old = replaced ?: return
+        following.value?.let { leaveRoom(it.id) }
+        playRequest?.cancel(); saveJob?.cancel()
+        replaced = null
+        resetUndo()
+        pickReasons.value = emptyMap()
+        queueVersion++
+        collection = old.collection
+        offlineOnly = old.offlineOnly
+        pinned.value = old.pins
+        originalPositions = old.originalPositions
+        prefs.privacy.startedQueue(prefs.privacy.session.value)
+        queue.value = old.tracks
+        c.setMediaItems(old.tracks.map { it.toMediaItem() }, old.index, old.positionMs)
+        c.prepare()
+        read(c)
+        notify("Previous queue restored")
     }
 
     private fun snapshot(c: MediaController): QueueEdit? {
@@ -485,7 +573,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
     ) {
         if (after == before) return
         if (remember) undo.push(before)
-        undoState.value = undo.available
+        offerUndo()
         originalPositions = after.ranks
         pinned.value = after.pins
         queue.value = after.tracks
@@ -577,9 +665,10 @@ class PlayerController(private val context: Context, private val scope: Coroutin
     }
 
     fun undoQueueEdit() = session { c ->
+        if (!undo.available) return@session bringBack(c)
         val before = snapshot(c) ?: return@session
         val previous = undo.pop() ?: return@session
-        undoState.value = undo.available
+        offerUndo()
         if (previous.tracks[previous.current].id != before.tracks[before.current].id) {
             resetUndo()
             return@session
@@ -605,7 +694,33 @@ class PlayerController(private val context: Context, private val scope: Coroutin
     }
     fun remove(index: Int) = session { c ->
         val before = snapshot(c) ?: return@session
+        if (index == before.current) return@session removeCurrent(c, before)
         applyEdit(c, before, before.remove(index)) { c.removeMediaItem(index) }
+    }
+    /** Moves on to the next song. After the last one there's nowhere to go, so it waits on the one before. */
+    private fun removeCurrent(c: MediaController, before: QueueEdit) {
+        keepQueue(c)
+        if (before.tracks.size == 1) {
+            saveJob?.cancel()
+            queueVersion++
+            c.pause(); c.clearMediaItems()
+            queue.value = emptyList()
+            pinned.value = emptySet()
+            originalPositions = null
+            collection = null
+            offlineOnly = false
+            prefs.queue = null
+            resetUndo()
+            read(c)
+            StratosApp.graph.say("Queue cleared", "Undo") { undoQueueEdit() }
+            return
+        }
+        val last = before.current == before.tracks.lastIndex
+        val to = if (last) before.current - 1 else before.current + 1
+        if (last) c.pause()
+        c.seekToDefaultPosition(to)
+        val moved = before.copy(current = to, pins = before.pins - to)
+        applyEdit(c, moved, moved.remove(before.current), remember = false) { c.removeMediaItem(before.current) }
     }
     fun clearUpcoming() = session { c ->
         val before = snapshot(c) ?: return@session
@@ -614,7 +729,7 @@ class PlayerController(private val context: Context, private val scope: Coroutin
 
     fun toggle() = session { c ->
         when {
-            c.playbackState == Player.STATE_IDLE -> { c.prepare(); c.play() }
+            c.playbackState == Player.STATE_IDLE -> { retryId = null; c.prepare(); c.play() }
             c.playbackState == Player.STATE_ENDED -> { c.seekToDefaultPosition(0); c.play() }
             c.playWhenReady -> c.pause()
             else -> c.play()
@@ -630,13 +745,15 @@ class PlayerController(private val context: Context, private val scope: Coroutin
             else -> { c.pause(); c.seekToDefaultPosition(before.tracks.lastIndex) }
         }
     }
-    fun next() = session { it.seekToNextMediaItem() }
-    fun previous() = session { it.seekToPrevious() }
-    fun jump(index: Int) = session { it.seekToDefaultPosition(index); it.prepare(); it.play() }
+    fun next() = session { it.seekToNextMediaItem(); wake(it) }
+    fun previous() = session { it.seekToPrevious(); wake(it) }
+    /** After an error the player sits idle. Moving to another song should play it. */
+    private fun wake(c: Player) { if (c.playbackState == Player.STATE_IDLE && c.playWhenReady) c.prepare() }
+    fun jump(index: Int) = session { if (index in 0 until it.mediaItemCount) { it.seekToDefaultPosition(index); it.prepare(); it.play() } }
     /** Sample only while the timed words are visible, on the controller's main thread. */
     fun lyricPosition(): Long = controller?.currentPosition?.coerceAtLeast(0) ?: position.value
 
-    fun seek(ms: Long) = session { it.seekTo(ms); positionState.value = ms }
+    fun seek(ms: Long) = session { val at = ms.coerceAtLeast(0); it.seekTo(at); positionState.value = at }
     fun toggleShuffle() = changeOrder(false)
     fun reshuffle() = changeOrder(true)
     private fun changeOrder(again: Boolean) = session { c ->
@@ -662,5 +779,6 @@ class PlayerController(private val context: Context, private val scope: Coroutin
             else -> Player.REPEAT_MODE_OFF
         }
     }
-    fun setSleep(minutes: Int?) = state.update { it.copy(sleepAt = minutes?.let { m -> System.currentTimeMillis() + m * 60_000L }) }
+    fun setSleepAtEnd() = state.update { it.copy(sleepAt = null, sleepAtEnd = true) }
+    fun setSleep(minutes: Int?) = state.update { it.copy(sleepAtEnd = false, sleepAt = minutes?.let { m -> SystemClock.elapsedRealtime() + m * 60_000L }) }
 }

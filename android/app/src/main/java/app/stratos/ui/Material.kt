@@ -141,12 +141,12 @@ fun DrawScope.rim(r: Float, strength: Float = 1f, at: Offset = Offset.Zero, area
     )
 }
 
-/** A single light above the left shoulder. In a recess the highlights swap sides. */
-fun Modifier.relief(radius: Dp, inset: Boolean = false, depth: Dp = 5.dp): Modifier {
+/** A single light above the left shoulder. In a recess the highlights swap sides. Black glass, [onGlass], has no surface to catch it. */
+fun Modifier.relief(radius: Dp, inset: Boolean = false, depth: Dp = 5.dp, onGlass: Boolean = false): Modifier {
     val shape = RoundedCornerShape(radius)
     val light = Ink.skin.light
     val shade = Shadow(depth * 1.8f, if (light) Color(0x52465782) else Color(0xC0000000), offset = DpOffset(depth * .8f, depth))
-    val shine = Shadow(depth * 1.6f, if (light) Color.White else Color(0x15FFFFFF), offset = DpOffset(-depth * .8f, -depth))
+    val shine = Shadow(depth * 1.6f, if (light && !onGlass) Color.White else Color(0x15FFFFFF), offset = DpOffset(-depth * .8f, -depth))
     return if (inset) innerShadow(shape, shade).innerShadow(shape, shine)
     else dropShadow(shape, shine).dropShadow(shape, shade)
 }
@@ -186,7 +186,7 @@ val softColor @Composable get() = if (LocalLit.current) Ink.GlowSoft else Ink.So
 
 @Composable
 fun Glass(modifier: Modifier = Modifier, radius: Dp = Corner.Glass, align: Alignment = Alignment.TopStart, framed: Boolean = true, content: @Composable BoxScope.() -> Unit) = Box(
-    modifier.then(if (framed) Modifier.relief(radius, depth = 3.dp) else Modifier).clip(RoundedCornerShape(radius)).drawWithContent {
+    modifier.then(if (framed) Modifier.relief(radius, depth = 3.dp, onGlass = LocalLit.current) else Modifier).clip(RoundedCornerShape(radius)).drawWithContent {
         drawRect(Ink.Glass)
         drawContent()
         if (framed && !Ink.skin.light) edge(radius.toPx())
@@ -205,13 +205,13 @@ enum class Finish { Plain, Bright }
 /**
  * A machined key. [press] sinks it, [on] lights it from underneath.
  */
-fun DrawScope.keycap(press: Float, r: Float, finish: Finish = Finish.Plain, on: Float = 0f, area: Rect = Rect(Offset.Zero, size)) {
+fun DrawScope.keycap(press: Float, r: Float, finish: Finish = Finish.Plain, on: Float = 0f, area: Rect = Rect(Offset.Zero, size), raised: Boolean = true) {
     val light = Ink.skin.light
     val bright = finish == Finish.Bright
     val top = if (!bright) Ink.skin.keyTop else lerp(Ink.Needle, Color.White, .15f)
     val bottom = if (!bright) Ink.skin.keyBottom else lerp(Ink.Needle, Color.Black, .13f)
     val up = 1 - press
-    shadow(area, r, 4.dp.toPx() * up + 1f, 2.dp.toPx() * up, .13f)
+    if (raised) shadow(area, r, 4.dp.toPx() * up + 1f, 2.dp.toPx() * up, .13f)
     val corner = CornerRadius(r)
     drawRoundRect(Brush.verticalGradient(listOf(lerp(top, bottom, press * .8f), lerp(bottom, Color.Black, press * (if (light) .06f else .3f))), area.top, area.bottom), area.topLeft, area.size, corner)
     if (on > 0) drawRoundRect(Brush.radialGradient(listOf(Ink.Needle.copy(alpha = (if (light) .2f else .42f) * on), Color.Transparent), Offset(area.center.x, area.bottom + area.height * .1f), max(area.width * .62f, area.height * .85f)), area.topLeft, area.size, corner)
@@ -241,9 +241,10 @@ fun Key(
     Click(held)
     Box(
         modifier.graphicsLayer { alpha = if (enabled) 1f else .45f; val s = 1f - press * .045f; scaleX = s; scaleY = s }
-            .relief(radius, inset = held, depth = 4.dp)
+            // A see-through layer is cut off at its own edges, which would turn the shadow into a square. A key that's off lies flat.
+            .then(if (enabled) Modifier.relief(radius, inset = held, depth = 4.dp, onGlass = LocalLit.current) else Modifier)
             .drawBehind {
-                keycap(press.coerceIn(0f, 1f), radius.toPx(), finish, lit)
+                keycap(press.coerceIn(0f, 1f), radius.toPx(), finish, lit, raised = enabled)
                 if (lamp != null) bar(lit)
             }
             .clickable(touch, null, enabled, role = role, onClickLabel = label, onClick = onClick).semantics { contentDescription = label },

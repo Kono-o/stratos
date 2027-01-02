@@ -159,7 +159,7 @@ private fun Start(onDone: () -> Unit) {
                         while (!left) {
                             val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed) {
-                                if (moved < viewConfiguration.touchSlop) go() else scope.launch { turn.animateTo(0f, spring(.6f, 120f)) }
+                                if (moved < viewConfiguration.touchSlop && !change.isConsumed) go() else scope.launch { turn.animateTo(0f, spring(.6f, 120f)) }
                                 break
                             }
                             moved += change.positionChange().getDistance()

@@ -132,7 +132,7 @@ object YouTube {
         return id?.takeIf(::validId)
     }
 
-    fun validId(id: String) = id.length == 11 && id.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+    fun validId(id: String) = id.length == 11 && id.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' }
 
     /**
      * The playlist or album id in a YouTube playlist link, if this is one. Links that point at a

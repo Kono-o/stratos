@@ -55,10 +55,10 @@ fun ListeningScreen(openDiscovery: Boolean, padding: PaddingValues) {
             Text("Listening", Modifier.weight(1f).padding(start = 10.dp), style = Type.Title)
             IconKey(R.drawable.ic_refresh_stats, "Refresh listening data") { revision++ }
         }
-        Tabs(listOf("Overview", "Taste DNA", "Discover", "Mixes", "Memories", "Recap", "Sessions"), section) { section = it }
+        Tabs(listOf("Overview", "Taste DNA", "Discover", "Mixes", "Memories", "Recap", "Sessions"), section, Modifier.padding(top = 8.dp)) { section = it }
         if (section < 4 || section==6) {
             val labels=listOf("7 days","30 days","90 days","Year","All") + if(section<2 || section==6) listOf("Custom") else emptyList()
-            Tabs(labels,if(window in labels.indices) window else 1) { window=it }
+            Tabs(labels,if(window in labels.indices) window else 1, Modifier.padding(top = 8.dp)) { window=it }
         }
         if(custom) {
             val context=LocalContext.current
@@ -372,10 +372,11 @@ private fun Discover(
                         trailing = {
                             if (!incognito) IconButton(R.drawable.ic_person, "Hide artist ${song.artist}", Modifier.size(38.dp,48.dp), Ink.Soft,17.dp) {
                                 prefs.update { it.copy(favoriteArtists=it.favoriteArtists-song.artistKey(),hiddenArtists=(it.hiddenArtists+song.artistKey()).toList().takeLast(500).toSet()) }
-                                shell.graph.say("Hidden ${song.artist} from recommendations")
+                                shell.graph.say("Hidden ${song.artist} from recommendations", "Undo") { prefs.update { it.copy(hiddenArtists = it.hiddenArtists - song.artistKey()) } }
                             }
                             if (!incognito) IconButton(R.drawable.ic_close, "Hide ${song.title}", Modifier.size(38.dp, 48.dp), Ink.Soft, 17.dp) {
                                 prefs.update { it.copy(hiddenPicks = (it.hiddenPicks + song.id).distinct().takeLast(500)) }
+                                shell.graph.say("Hidden ${song.title}", "Undo") { prefs.update { it.copy(hiddenPicks = it.hiddenPicks - song.id) } }
                             }
                         }, onMore = { shell.sheet = Sheet.TrackMenu(song) }) { shell.player.play(queue, i, offline = offline) }
                 }

@@ -3,7 +3,6 @@ package app.stratos.ui
 import android.content.Intent
 import app.stratos.data.BandTuning
 import app.stratos.play.EqBands
-import androidx.compose.material3.Slider
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -130,6 +129,9 @@ fun SettingsScreen(padding: PaddingValues) {
         }
         item("about") {
             Group("About") {
+                SettingRow("Tell me about new versions", "Once for each version, when you open the app. You can always check here instead.", s.updateNotices) {
+                    shell.graph.prefs.update { it.copy(updateNotices = !it.updateNotices) }
+                }
                 SettingRow("Preload updates", "Download verified updates on unmetered networks. You choose when to install.", s.prefetchUpdates) {
                     shell.graph.prefs.update { it.copy(prefetchUpdates = !it.prefetchUpdates) }
                 }
@@ -231,7 +233,8 @@ fun SoundScreen(padding: PaddingValues) {
     val shell = LocalShell.current
     val prefs = shell.graph.prefs
     val s = prefs.settings.watch(prefs.settings.value)
-    val sleep = shell.player.now.watch(shell.player.now.value).sleepAt
+    val playing = shell.player.now.watch(shell.player.now.value)
+    val sleep = playing.sleepAt
     Page("Sound", padding) {
         title("Sound")
         item("eq") { Panel(Modifier.padding(top = 14.dp)) { EqPanel(Modifier.fillMaxWidth().height(330.dp).padding(14.dp)) } }
@@ -253,15 +256,15 @@ fun SoundScreen(padding: PaddingValues) {
                     }
                     Column(Modifier.padding(horizontal=Gutter)) {
                         Text("Frequency · ${current.hz} Hz",style=Type.Body)
-                        Slider(log10(current.hz.toFloat()), { x -> tune { it.copy(hz=10f.pow(x).roundToInt().coerceIn(20,20000)) } },
-                            valueRange=log10(20f)..log10(20000f))
+                        Slide(log10(current.hz.toFloat()), { x -> tune { it.copy(hz=10f.pow(x).roundToInt().coerceIn(20,20000)) } },
+                            log10(20f)..log10(20000f), "Frequency")
                         Text("Q · %.1f".format(current.q),style=Type.Body)
-                        Slider(current.q, { x -> tune { it.copy(q=(x*10).roundToInt()/10f) } },valueRange=.2f..10f)
+                        Slide(current.q, { x -> tune { it.copy(q=(x*10).roundToInt()/10f) } },.2f..10f, "Q")
                         val gain=s.eq[band]
                         Text("Gain · %+.1f dB".format(gain),style=Type.Body)
-                        Slider(gain, { x -> prefs.update { state -> state.copy(eqOn=true,eq=state.eq.mapIndexed { i,g ->
+                        Slide(gain, { x -> prefs.update { state -> state.copy(eqOn=true,eq=state.eq.mapIndexed { i,g ->
                             if(i==band) (x*2).roundToInt()/2f else g
-                        }) } },valueRange=-12f..12f)
+                        }) } },-12f..12f, "Gain")
                     }
                     SettingRow("Reset band ${band+1}", "Restore ${base.hz} Hz, Q 1.1 and 0 dB") {
                         prefs.update { state -> state.copy(tuning=state.tuning-band,eq=state.eq.mapIndexed { i,g -> if(i==band) 0f else g }) }
@@ -274,7 +277,7 @@ fun SoundScreen(padding: PaddingValues) {
                 val names=listOf("Headphones","Speakers","Car")
                 var profile by remember { mutableStateOf(0) }
                 val name=names[profile]
-                Tabs(names,profile){profile=it}
+                Tabs(names,profile,Modifier.padding(top=12.dp,bottom=4.dp)){profile=it}
                 s.soundProfiles[name]?.let { saved ->
                     SettingRow("Apply $name","Restore EQ, gain, balance, mono and crossfeed") {
                         prefs.update { saved.applyTo(it) }
@@ -360,7 +363,7 @@ fun SoundScreen(padding: PaddingValues) {
         item("more") {
             Group {
                 SettingRow("Skip silence", "Jumps over quiet gaps in and between songs", s.skipSilence) { prefs.update { it.copy(skipSilence = !it.skipSilence) } }
-                SettingRow("Sleep timer", if (sleep == null) "Off" else "${span(sleep - System.currentTimeMillis() + 59_000)} left") { shell.sheet = Sheet.Sleep }
+                SettingRow("Sleep timer", if (playing.sleepAtEnd) "After this song" else if (sleep == null) "Off" else "${span(sleep - android.os.SystemClock.elapsedRealtime() + 59_000)} left") { shell.sheet = Sheet.Sleep }
                 SettingRow("Look up lyrics", "Choose libraries in YouTube Music settings", s.lyrics) { prefs.update { it.copy(lyrics = !it.lyrics) } }
                 if (android.os.Build.VERSION.SDK_INT >= 29) SettingRow("Romanised lyrics", "Show Latin letters below supported scripts. Converted on this device.", s.latinLyrics) {
                     prefs.update { it.copy(latinLyrics = !it.latinLyrics) }
@@ -474,6 +477,7 @@ fun AccountScreen(padding: PaddingValues) {
     val session = shell.cloud.session.watch(shell.cloud.session.value)
     val syncing = shell.cloud.syncing.watch(false)
     var ask by remember { mutableStateOf(Ask.None) }
+    var keep by remember { mutableStateOf(true) }
     Page("Account", padding) {
         if (session == null) {
             title("Account", "An account keeps your library on every phone, and lets you share playlists and follow friends. Listening works without one.")
@@ -537,15 +541,31 @@ fun AccountScreen(padding: PaddingValues) {
     }
     val close = { ask = Ask.None }
     when (ask) {
-        Ask.SignOut -> Confirm("Sign out?", "Your playlists and likes stay in your account and leave this phone. Offline songs stay.", "Sign out", close) {
-            shell.scope.launchCatching({ ask = Ask.Force }) { shell.cloud.signOut(); shell.graph.say("Signed out") }
+        Ask.SignOut -> {
+            fun leave(stay: Boolean) { keep = stay; close(); shell.scope.launchCatching({ ask = Ask.Force }) { shell.cloud.signOut(stay); shell.graph.say(if (stay) "Signed out. Your library is still here." else "Signed out") } }
+            Choice("Sign out?", "Your playlists and likes stay in your account. Should they stay on this phone too? Offline songs stay either way.",
+                "Keep on this phone" to { leave(true) }, "Remove from this phone" to { leave(false) }, close)
         }
-        Ask.Force -> Confirm("Sign out without syncing?", "Stratos couldn't reach the server, so your latest changes would be lost.", "Sign out anyway", close) { shell.act("Signed out") { shell.cloud.signOut(force = true) } }
+        Ask.Force -> Confirm("Sign out without the server?", if (keep) "Stratos couldn't reach the server. Your library stays here, but this phone may still be listed as signed in." else "Stratos couldn't reach the server, so your latest changes would be lost. Cancel to keep them.",
+            "Sign out anyway", close) { shell.act("Signed out") { shell.cloud.signOut(keep, force = true) } }
         Ask.Delete -> Prompt("Delete your account?", "Password", "Delete", close, password = true, body = "Your profile, playlists and likes are removed right away. This can't be undone.") { p -> shell.act("Account deleted") { shell.cloud.deleteAccount(p) } }
         Ask.Blocked -> Blocked(close)
         else -> Unit
     }
 }
+
+/** A question with two real answers. */
+@Composable
+internal fun Choice(title: String, body: String, first: Pair<String, () -> Unit>, second: Pair<String, () -> Unit>, onClose: () -> Unit) = AlertDialog(
+    onDismissRequest = onClose, containerColor = Ink.Panel, title = { Text(title, style = Type.Section) }, text = { Text(body, color = Ink.Soft, style = Type.Body) },
+    confirmButton = {
+        Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
+            Action(first.first, Modifier.fillMaxWidth(), onClick = first.second)
+            Action(second.first, Modifier.fillMaxWidth(), primary = false, onClick = second.second)
+            Action("Cancel", Modifier.fillMaxWidth(), primary = false, onClick = onClose)
+        }
+    },
+)
 
 @Composable
 private fun Confirm(title: String, body: String, confirm: String, onClose: () -> Unit, onDone: () -> Unit) = AlertDialog(
@@ -592,7 +612,7 @@ private fun DeviceSessions() {
         SettingRow("Refresh devices"){refresh()}
     }
     revoke?.let { device ->
-        Confirm("Sign out this device?","This ends the sign-in from ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(device.started))}. Files saved on that device will remain.","Sign out",{revoke=null}) {
+        Confirm("Sign out this device?","This ends the sign-in from ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(device.started))}. Its library and saved files stay on it, but it stops syncing.","Sign out",{revoke=null}) {
             revoke=null
             shell.act("Device signed out") {
                 shell.cloud.revokeDevice(device)

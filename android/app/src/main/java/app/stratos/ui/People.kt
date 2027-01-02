@@ -67,7 +67,7 @@ fun ProfileScreen(padding: PaddingValues) {
                 PageTitle("Profile") { IconKey(R.drawable.ic_settings, "Settings") { shell.go(SettingsRoute) } }
                 Column(Modifier.padding(horizontal = Gutter)) {
                     Text("Sign in to keep your library on every phone, share playlists, and follow friends. Listening works without an account.", color = Ink.Soft, style = Type.Body)
-                    Row(Modifier.padding(top = 18.dp), Arrangement.spacedBy(10.dp)) {
+                    androidx.compose.foundation.layout.FlowRow(Modifier.padding(top = 18.dp), Arrangement.spacedBy(10.dp), Arrangement.spacedBy(10.dp)) {
                         Action("Create account") { shell.go(AuthRoute(true)) }
                         Action("Sign in", primary = false) { shell.go(AuthRoute(false)) }
                     }
@@ -209,7 +209,7 @@ fun PersonScreen(handle: String, padding: PaddingValues) {
         }
         SettingRow("Report ${person.name}", icon = R.drawable.ic_flag) { menu = false; reporting = true }
     }
-    if (reporting) Prompt("Report @$handle", "What's wrong?", "Send report", { reporting = false }) { reason -> shell.act("Report sent. Thank you.") { shell.cloud.report(handle, reason) } }
+    if (reporting) Prompt("Report @$handle", "What's wrong?", "Send report", { reporting = false }) { reason -> shell.act("Report sent. Thank you.") { shell.cloud.report(handle, reason.take(1000)) } }
 }
 
 @Composable
@@ -264,16 +264,22 @@ fun AuthScreen(create: Boolean, padding: PaddingValues) {
     val ready = valid && password.length in (if (creating) 8 else 1)..128 && (!creating || available != false)
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
-    fun submit() {
+    var mix by remember { mutableStateOf<String?>(null) }
+    fun submit(merge: Boolean? = null) {
         if (!ready || busy) return
+        if (merge == null) shell.cloud.otherLibrary(username)?.let { mix = it; return }
         busy = true
         problem = null
         scope.launchCatching({ problem = explain(it); busy = false }) {
-            shell.cloud.authenticate(username, password, creating)
+            shell.cloud.authenticate(username, password, creating, merge)
             password = ""
             shell.graph.say("Signed in as @$username")
             shell.nav.popBackStack()
         }
+    }
+    mix?.let { owner ->
+        Choice("Keep @$owner's library?", "This phone still holds playlists and likes from @$owner. They can join @$username, or leave this phone. @$owner keeps whatever was already synced.",
+            "Add them to @$username" to { mix = null; submit(true) }, "Remove from this phone" to { mix = null; submit(false) }, { mix = null })
     }
     Page("", padding) {
         item {
@@ -317,7 +323,7 @@ fun Prompt(title: String, hint: String, confirm: String, onClose: () -> Unit, pa
                 Field(value, { value = it }, hint, transform = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None, keyboard = if (password) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default)
             }
         },
-        confirmButton = { Action(confirm, enabled = value.isNotBlank()) { onClose(); onDone(value.trim()) } },
+        confirmButton = { Action(confirm, enabled = value.isNotBlank()) { onClose(); onDone(if (password) value else value.trim()) } },
         dismissButton = { Action("Cancel", primary = false, onClick = onClose) },
     )
 }

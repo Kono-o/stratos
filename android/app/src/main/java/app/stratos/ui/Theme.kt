@@ -163,7 +163,10 @@ fun StratosTheme(content: @Composable () -> Unit) {
     val change = remember { Animatable(1f) }
     var from by remember { mutableStateOf(first) }
     var to by remember { mutableStateOf(first) }
+    val applied = remember { arrayOf(mode, s.colour) }
     LaunchedEffect(mode, s.colour) {
+        if (applied[0] == mode && applied[1] == s.colour) return@LaunchedEffect
+        applied[0] = mode; applied[1] = s.colour
         from = Ink.skin; to = skin(shade(s.colour), mode)
         if (ValueAnimator.areAnimatorsEnabled()) { change.snapTo(0f); change.animateTo(1f, tween(420)) { Ink.skin = blend(from, to, value) } }
         Ink.skin = to

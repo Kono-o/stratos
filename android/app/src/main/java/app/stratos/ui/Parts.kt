@@ -91,6 +91,13 @@ import kotlinx.coroutines.launch
 
 val Gutter = 20.dp
 
+/** A slider in the app's own colours, so it's clear how far along it is. */
+@Composable
+fun Slide(value: Float, onChange: (Float) -> Unit, range: ClosedFloatingPointRange<Float>, label: String) = androidx.compose.material3.Slider(
+    value, onChange, Modifier.semantics { contentDescription = label }, valueRange = range,
+    colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = Ink.Needle, activeTrackColor = Ink.Needle, inactiveTrackColor = Ink.Faint.copy(alpha = .3f)),
+)
+
 @Composable
 fun Glyph(@DrawableRes id: Int, modifier: Modifier = Modifier, tint: Color = textColor, size: Dp = 24.dp) =
     Icon(painterResource(id), null, modifier.size(size), tint)
@@ -100,7 +107,7 @@ fun IconButton(@DrawableRes id: Int, label: String, modifier: Modifier = Modifie
     Box(
         modifier.size(48.dp).clickable(enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick).semantics { contentDescription = label },
         Alignment.Center,
-    ) { Glyph(id, tint = if (enabled) tint else Ink.Line, size = size) }
+    ) { Glyph(id, tint = if (enabled) tint else if (LocalLit.current) Ink.Glow.copy(alpha = .25f) else Ink.Line, size = size) }
 }
 
 /** Artwork. While it loads, or when there is none, unlit dots stand in. */
@@ -155,11 +162,14 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier, action: String? = 
     }
 
 @Composable
-fun <T> Shelf(items: List<T>, key: (T) -> Any, gap: Dp = 14.dp, trailing: (@Composable () -> Unit)? = null, item: @Composable (T) -> Unit) =
+fun <T> Shelf(items: List<T>, key: (T) -> Any, gap: Dp = 14.dp, trailing: (@Composable () -> Unit)? = null, item: @Composable (T) -> Unit) {
+    // Sources sometimes list the same thing twice, and a lazy row can't hold two of one key.
+    val once = remember(items) { items.distinctBy(key) }
     LazyRow(contentPadding = PaddingValues(horizontal = Gutter), horizontalArrangement = Arrangement.spacedBy(gap)) {
-        items(items.size, { key(items[it]) }) { item(items[it]) }
+        items(once.size, { key(once[it]) }) { item(once[it]) }
         if (trailing != null) item { trailing() }
     }
+}
 
 /** Gives under your finger and springs back. */
 @Composable

@@ -8,13 +8,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import app.stratos.Graph
 import app.stratos.data.Album
@@ -62,7 +62,7 @@ val <T> Load<T>.value: T? get() = (this as? Load.Ready<T>)?.value
 
 sealed interface Sheet {
     /** [playlist] and [index] are set when the track was opened from a playlist the user can edit. */
-    data class TrackMenu(val track: Track, val playlist: String? = null, val index: Int = -1, val inheritedIn: String? = null) : Sheet
+    data class TrackMenu(val track: Track, val playlist: String? = null, val index: Int = -1, val inheritedIn: String? = null, val fromHistory: Boolean = false) : Sheet
     /** Extra details for one song: genres, release date, credits, identifiers and lyrics. */
     data class Info(val track: Track) : Sheet
     data class AddTo(val tracks: List<Track>) : Sheet
@@ -107,7 +107,7 @@ class Shell(val graph: Graph, val nav: NavHostController, val scope: CoroutineSc
     val catalog get() = graph.catalog
 
     fun setPrivate(active: Boolean) {
-        player.resetUndo()
+        player.forgetQueues()
         graph.prefs.privacy.set(active)
         query = ""
         results = null
@@ -155,6 +155,9 @@ class Shell(val graph: Graph, val nav: NavHostController, val scope: CoroutineSc
 
     fun save(tracks: List<Track>) = act {
         val n = graph.downloads.save(tracks)
+        if (n > 0 && graph.downloads.waitsForWifi) return@act graph.say("Saves ${if (n == 1) "this song" else "$n songs"} once you're on Wi-Fi", "Use data now") {
+            act { graph.downloads.save(tracks, anyNetwork = true); graph.say("Saving now") }
+        }
         graph.say(
             when {
                 n == 0 && tracks.any { it.canSave } -> "Already saved"
@@ -166,7 +169,10 @@ class Shell(val graph: Graph, val nav: NavHostController, val scope: CoroutineSc
         )
     }
 
-    private val loads = mutableMapOf<String, Slot>()
+    // The pages visited most recently. Without a limit, a long session would keep every album it ever opened.
+    private val loads = object : LinkedHashMap<String, Slot>(64, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Slot>) = size > 80
+    }
     class Slot { var state by mutableStateOf<Load<Any>>(Load.Busy); var at = 0L; var attempt by mutableIntStateOf(0) }
     fun slot(key: String) = loads.getOrPut(key) { Slot() }
     fun reload(key: String) { slot(key).apply { state = Load.Busy; at = 0; attempt++ } }
@@ -190,7 +196,7 @@ val LocalShell = staticCompositionLocalOf<Shell> { error("No shell") }
 @Composable
 fun <T : Any> load(key: String, freshMs: Long = 30 * 60_000L, block: suspend () -> T): Load<T> {
     val slot = LocalShell.current.slot(key)
-    LaunchedEffect(key, slot.attempt) {
+    LaunchedEffect(slot, slot.attempt) {
         if (slot.state is Load.Ready && System.currentTimeMillis() - slot.at < freshMs) return@LaunchedEffect
         val next = try {
             Load.Ready(block())
@@ -201,7 +207,7 @@ fun <T : Any> load(key: String, freshMs: Long = 30 * 60_000L, block: suspend () 
         }
         // A failed refresh shouldn't replace something that's already on screen.
         if (next is Load.Ready || slot.state !is Load.Ready) slot.state = next
-        slot.at = System.currentTimeMillis()
+        if (next is Load.Ready) slot.at = System.currentTimeMillis()
     }
     return slot.state as Load<T>
 }
@@ -209,9 +215,9 @@ fun <T : Any> load(key: String, freshMs: Long = 30 * 60_000L, block: suspend () 
 @Composable
 fun <T> Flow<T>.watch(initial: T): T {
     val flow = remember { this }
-    // A flow that already has an answer shows it from the first frame.
+    // A flow that already has an answer shows it from the first frame. Nothing is collected while the app is out of sight.
     @Suppress("UNCHECKED_CAST")
-    val value by flow.collectAsState(if (flow is StateFlow<*>) flow.value as T else initial)
+    val value by flow.collectAsStateWithLifecycle(if (flow is StateFlow<*>) flow.value as T else initial)
     return value
 }
 

@@ -113,8 +113,8 @@ class Updates(private val context: Context, private val scope: CoroutineScope) {
             throw IOException("GitHub hasn’t provided a verifiable update yet. Try again later.")
         history.edit().putLong("checked", now).apply()
         if (release == null) transfers.withLock { withContext(Dispatchers.IO) { folder.deleteRecursively() } }
-        if (automatic && release != null && history.getString("dismissed", null) == release.version &&
-            now - history.getLong("when", 0) in 0L until 86400000L) return false
+        // "Not now" is an answer. The same version is only offered again when asked for.
+        if (automatic && release != null && history.getString("dismissed", null) == release.version) return false
         current.value = release?.let(::Update)
         if (release != null && automatic && mayPrefetch()) scope.launch {
             try {
@@ -131,7 +131,7 @@ class Updates(private val context: Context, private val scope: CoroutineScope) {
 
     /** Quietly checks when the app opens. Being offline isn't worth a message then. */
     fun checkOnStart() {
-        if (!BuildConfig.DEBUG && BuildConfig.REPO.isNotEmpty()) scope.launch { runCatching { check(automatic = true) } }
+        if (!BuildConfig.DEBUG && BuildConfig.REPO.isNotEmpty() && StratosApp.graph.prefs.settings.value.updateNotices) scope.launch { runCatching { check(automatic = true) } }
     }
 
     fun start() {
@@ -160,7 +160,7 @@ class Updates(private val context: Context, private val scope: CoroutineScope) {
     fun dismiss() {
         val update = current.value ?: return
         if (update.step == Update.Step.Installing && !update.asked) return
-        history.edit().putString("dismissed", update.release.version).putLong("when", System.currentTimeMillis()).apply()
+        history.edit().putString("dismissed", update.release.version).remove("when").apply()
         job?.cancel()
         current.value = null
     }
