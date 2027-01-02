@@ -332,6 +332,76 @@ test("likes sync, and a removal beats an older like", async () => {
   assert.equal(r.body.saved.find((s: any) => s.itemId === "audius:1").removed, true);
 });
 
+test("empty and deleted playlists sync without a list of tracks",async()=>{
+  const {tracks:_,...empty}=list({isPublic:false});
+  assert.equal((await call("ada","POST","/sync",{playlists:[empty]})).status,200);
+  const r=await call("ada","POST","/sync",{playlists:[{...empty,updatedAt:2000,deleted:true}]});
+  assert.equal(r.body.playlists.find((p:any)=>p.id===empty.id).deleted,true);
+});
+
+test("odd text in one song cannot block a whole sync",async()=>{
+  const songs=[{...track(1),title:"A\u0000B \ud800 tail",artist:"x".repeat(900),artistId:"",album:"😀".repeat(300)}];
+  const p=list({name:"  "+"n".repeat(140),description:"d".repeat(900),tracks:songs,isPublic:false});
+  const blank=list({name:" \u0000 ",isPublic:false});
+  const r=await call("ada","POST","/sync",{playlists:[p,blank],saved:[{kind:"track",itemId:"audius:odd",data:{title:"\u0000 \udfff"},at:5}]});
+  assert.equal(r.status,200,JSON.stringify(r.body));
+  const stored=r.body.playlists.find((x:any)=>x.id===p.id);
+  assert.equal(stored.name.length,100);
+  assert.equal(stored.description.length,500);
+  assert.equal(stored.tracks[0].title,"AB \ufffd tail");
+  assert.equal(stored.tracks[0].artist.length,400);
+  assert.ok(stored.tracks[0].album.isWellFormed());
+  assert.ok(r.body.playlists.find((x:any)=>x.id===blank.id).name.length>0);
+  assert.equal(r.body.saved.find((x:any)=>x.itemId==="audius:odd").data.title," \ufffd");
+});
+
+test("a device that lists what it holds only receives differences",async()=>{
+  const a=list({isPublic:false}),b=list({isPublic:false}),gone=list({isPublic:false});
+  const like={kind:"track",itemId:"audius:known",data:track(1),at:100};
+  const old={...like,itemId:"audius:dropped"};
+  await call("cyd","POST","/sync",{playlists:[a,b,gone],saved:[like,old]});
+  await call("cyd","POST","/sync",{playlists:[{...gone,updatedAt:2000,deleted:true}],saved:[{...old,at:200,removed:true}]});
+  const sync=async(known:unknown,extra={})=>(await call("cyd","POST","/sync",{known,...extra})).body;
+  const mine=(r:any)=>r.playlists.filter((x:any)=>[a.id,b.id,gone.id].includes(x.id)).map((x:any)=>x.id).sort();
+  // A new phone gets everything that still exists, without tombstones it has no use for.
+  let r=await sync({playlists:{},saved:{}});
+  assert.deepEqual(mine(r),[a.id,b.id].sort());
+  assert.equal(r.saved.some((x:any)=>x.itemId===old.itemId),false);
+  const held={playlists:Object.fromEntries(r.playlists.map((x:any)=>[x.id,x.updatedAt])),
+    saved:Object.fromEntries(r.saved.map((x:any)=>[x.kind+":"+x.itemId,x.at]))};
+  r=await sync(held);
+  assert.deepEqual([r.playlists,r.saved,r.more],[[],[],false]);
+  // Removals reach a device which still holds the item, and sent edits are always confirmed.
+  r=await sync({playlists:{...held.playlists,[gone.id]:1000},saved:{...held.saved,"track:audius:dropped":100}},{playlists:[a]});
+  assert.deepEqual(mine(r),[a.id,gone.id].sort());
+  assert.equal(r.playlists.find((x:any)=>x.id===gone.id).deleted,true);
+  assert.deepEqual(r.saved.map((x:any)=>[x.itemId,x.removed]),[["audius:dropped",true]]);
+  // Links pruned by the server count as a difference for every other device.
+  await call("cyd","POST","/sync",{playlists:[{...b,updatedAt:3000,children:[a.id]}]});
+  const linked=(await sync(held)).playlists.find((x:any)=>x.id===b.id);
+  await call("cyd","POST","/sync",{playlists:[{...a,updatedAt:4000,deleted:true}]});
+  const pruned=(await sync({...held,playlists:{...held.playlists,[b.id]:linked.updatedAt}})).playlists.find((x:any)=>x.id===b.id);
+  assert.deepEqual(pruned.children,[]);
+});
+
+test("a large library arrives in parts that fit in one response",async()=>{
+  const long=(n:number)=>({...track(n),art:"https://img/"+"a".repeat(900)});
+  const lists=Array.from({length:3},()=>list({isPublic:false,tracks:Array.from({length:1500},(_,n)=>long(n))}));
+  for(const p of lists) assert.equal((await call("cyd","POST","/sync",{playlists:[p]})).status,200);
+  const known:Record<string,number>={};
+  const saved:Record<string,number>={};
+  let rounds=0,more=true;
+  while(more && rounds++<10) {
+    const r=await call("cyd","POST","/sync",{known:{playlists:known,saved}});
+    assert.ok(JSON.stringify(r.body).length<4_400_000);
+    for(const p of r.body.playlists) known[p.id]=p.updatedAt;
+    for(const x of r.body.saved) saved[x.kind+":"+x.itemId]=x.at;
+    more=r.body.more;
+  }
+  assert.ok(rounds>1 && rounds<6,String(rounds));
+  assert.ok(lists.every(p=>known[p.id]===p.updatedAt));
+});
+
 test("private playlists stay private, including after being public", async () => {
   const p = list({ isPublic: false });
   await call("ada", "POST", "/sync", { playlists: [p] });

@@ -14,22 +14,28 @@ const id = z.string().min(1).max(600);
 const text = (max: number) => z.string().max(max);
 const albumSlot=z.object({release:id,position:z.int().min(1).max(2000),size:z.int().min(2).max(2000),edition:z.string().max(36)})
   .refine(slot=>slot.position<=slot.size);
+// Song details come from other services. Shorten what is too long, so one odd song can't block the whole library.
+const clip = (max: number) => z.string().transform(value => value.length > max ? value.slice(0, max).toWellFormed() : value);
+const optionalId = id.nullish().catch(null), link = text(1000).nullish().catch(null);
 const track = z.object({
-  id, title: text(400), artist: text(400), artistId: id.nullish(), album: text(400).nullish(), albumId: id.nullish(),
-  art: text(1000).nullish(), durationMs: z.number().nonnegative().default(0), genre: text(100).nullish(),
+  id, title: clip(400), artist: clip(400), artistId: optionalId, album: clip(400).nullish(), albumId: optionalId,
+  art: link, durationMs: z.number().nonnegative().default(0), genre: clip(100).nullish(),
   albumSlot:albumSlot.nullish().catch(null),
   otherAlbums:z.array(z.object({slot:albumSlot,title:text(400)})).max(8).optional().catch([]),
   albumArtist: text(400).nullish().catch(null), genres: z.array(text(100)).max(100).optional().catch([]),
   releaseDate: text(50).nullish().catch(null), releaseType: text(60).nullish().catch(null), explicit: z.boolean().nullish().catch(null),
   bpm: z.int().min(1).max(500).nullish().catch(null), mood: text(400).nullish().catch(null),
   tags: z.array(text(100)).max(100).optional().catch([]),
-  licence: text(300).nullish(), canSave: z.boolean().default(false), page: text(1000).nullish(),
+  licence: clip(300).nullish(), canSave: z.boolean().default(false), page: link,
 });
+const stamps = z.record(z.string().max(700), z.int());
 const sync = z.object({
+  // What the device already holds and when each item changed. With it, only differences are sent back.
+  known: z.object({ playlists: stamps, saved: stamps }).optional(),
   watchedRooms:z.array(z.uuid()).max(20).default([]),
   supportsConditions:z.boolean().default(false),
   playlists: z.array(z.object({
-    id: z.uuid(), name: z.string().trim().min(1).max(100), description: text(500).default(""), isPublic: z.boolean().default(false),
+    id: z.uuid(), name: z.string().transform(name => name.trim().slice(0, 100).toWellFormed().trim() || "Untitled playlist"), description: clip(500).default(""), isPublic: z.boolean().default(false),
     children: z.array(z.uuid()).max(100).optional(),
     draft:z.strictObject({room:z.uuid(),base:z.array(z.string().regex(/^yt:[\w-]{11}$/)).max(200)
       .refine(ids=>new Set(ids).size===ids.length)}).optional(),
@@ -37,7 +43,9 @@ const sync = z.object({
     rules: z.array(rule).max(1).optional(),
     sections: z.array(rule).max(12).optional(),
     excluded: z.array(id.refine(value => !value.startsWith("local:"))).max(500).optional(),
-    updatedAt: z.number().int(), deleted: z.boolean().default(false), tracks: z.array(track).max(2000),
+    updatedAt: z.number().int(), deleted: z.boolean().default(false),
+    // Version 0.2.1 leaves this out when a playlist is empty or deleted.
+    tracks: z.array(track).max(2000).default([]),
   })).max(500).default([]),
   saved: z.array(z.object({
     kind: z.enum(["track", "album", "artist"]), itemId: id, data: z.record(z.string(), z.unknown()), at: z.number().int(), removed: z.boolean().default(false),
@@ -56,8 +64,22 @@ const LIST = `p.id, p.name, p.description, p.is_public as "isPublic", p.updated_
   (select coalesce(jsonb_agg(distinct t->>'art') filter (where t->>'art' is not null), '[]')
      from (select t from jsonb_array_elements(p.tracks) with ordinality x(t, n) where n <= 12) s) as covers`;
 
+/** Postgres stores neither NUL nor half of an emoji, and both turn up in song titles and pasted text. */
+function storable(value: unknown): unknown {
+  if (typeof value === "string") return value.replaceAll("\0", "").toWellFormed();
+  if (Array.isArray(value)) return value.map(storable);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, v]) => [storable(key), storable(v)]));
+  return value;
+}
+async function json(request: Request) {
+  try {
+    const raw = await request.text(), value = JSON.parse(raw);
+    return /\\u(?:0000|d[89a-f])/i.test(raw) ? storable(value) : value;
+  } catch { return null; }
+}
+
 async function read<T extends z.ZodType>(request: Request, schema: T): Promise<z.infer<T>> {
-  const result = schema.safeParse(await request.json().catch(() => null));
+  const result = schema.safeParse(await json(request));
   if (!result.success) throw new HTTPException(400, { message: result.error.issues[0]?.message ?? "Invalid request" });
   return result.data;
 }
@@ -411,14 +433,40 @@ signedIn.get("/feed", async (c) => c.json(await query(
    where f.follower = $1 and p.is_public and not p.deleted and jsonb_array_length(p.tracks) > 0 and ${VISIBLE}
    order by p.updated_at desc limit 30`, [c.get("me").id])));
 
+// Functions can return 4.5 MB at most, so a large library is handed over in parts.
+const PLAYLIST_BYTES = 2_500_000, SAVED_ROWS = 1500;
+/** Items the device lacks or holds another version of. Items it just sent come first, as their confirmation. */
+async function differences(me: string, known: { playlists: Record<string, number>; saved: Record<string, number> }, lists: string[], items: string[]) {
+  const [changed, saved] = await Promise.all([
+    query<{ id: string; size: number }>(
+      `select p.id, octet_length(p.tracks::text) as size from playlists p left join jsonb_each_text($2::jsonb) k on k.key = p.id::text
+       where p.user_id = $1 and (p.id = any($3::uuid[]) or case when k.key is null then not p.deleted else k.value::bigint <> p.updated_at end)
+       order by p.id = any($3::uuid[]) desc, p.updated_at desc, p.id`, [me, JSON.stringify(known.playlists), lists]),
+    query(
+      `select s.kind, s.item_id as "itemId", case when s.removed then '{}'::jsonb else s.data end as data, s.at::float8 as at, s.removed
+       from saved_items s left join jsonb_each_text($2::jsonb) k on k.key = s.kind || ':' || s.item_id
+       where s.user_id = $1 and (s.kind || ':' || s.item_id = any($3::text[]) or case when k.key is null then not s.removed else k.value::bigint <> s.at end)
+       order by s.kind || ':' || s.item_id = any($3::text[]) desc, s.at desc, s.kind, s.item_id limit ${SAVED_ROWS + 1}`,
+      [me, JSON.stringify(known.saved), items]),
+  ]);
+  let size = 0;
+  const playlists: string[] = [];
+  for (const row of changed) {
+    size += row.size + 1000;
+    if (playlists.length && size > PLAYLIST_BYTES) break;
+    playlists.push(row.id);
+  }
+  return { playlists, saved: saved.slice(0, SAVED_ROWS), more: playlists.length < changed.length || saved.length > SAVED_ROWS };
+}
+
 /** Takes the device's unsent changes, keeps the newest version of each item, and returns the whole library. */
 signedIn.post("/sync", async (c) => {
   const me = c.get("me");
   const body = await read(c.req.raw, sync);
   // A phone with a fast clock shouldn't be able to win every future conflict.
   const latest = Date.now() + 60_000;
-  const db = await pool.connect();
-  try {
+  const db = body.playlists.length || body.saved.length ? await pool.connect() : null;
+  if (db) try {
     await db.query("begin");
     // Serialize graph edits per owner so simultaneous syncs cannot create a loop.
     if (body.playlists.length) await db.query('select id from "user" where id=$1 for update', [me.id]);
@@ -475,7 +523,7 @@ signedIn.post("/sync", async (c) => {
         const children = [...new Set(row.children)].filter(child => valid.has(child) && !reaches(child, row.id));
         edges.set(row.id, children);
         if (children.length !== row.children.length)
-          await db.query("update playlists set children=$1 where user_id=$2 and id=$3", [JSON.stringify(children), me.id, row.id]);
+          await db.query("update playlists set children=$1, updated_at=updated_at+1 where user_id=$2 and id=$3", [JSON.stringify(children), me.id, row.id]);
       }
     }
     if (body.saved.length) {
@@ -488,16 +536,18 @@ signedIn.post("/sync", async (c) => {
     }
     await db.query("commit");
   } catch (error) {
-    await db.query("rollback");
+    await db.query("rollback").catch(() => {});
     throw error;
   } finally {
     db.release();
   }
+  const changes = body.known && await differences(me.id, body.known, body.playlists.map(p => p.id), body.saved.map(s => `${s.kind}:${s.itemId}`));
   const [playlists, saved] = await Promise.all([
     query(`select id, name, description, is_public as "isPublic", updated_at::float8 as "updatedAt", deleted, tracks, children, room_draft as draft, rules as sections,
       case when jsonb_array_length(rules) > 1 or rules->0->>'enabled'='false' or rules->0->>'order'='DAILY'
-           then '[]'::jsonb else rules end as rules, hidden_tracks as "excluded" from playlists where user_id = $1`, [me.id]),
-    query(`select kind, item_id as "itemId", data, at::float8 as at, removed from saved_items where user_id = $1`, [me.id]),
+           then '[]'::jsonb else rules end as rules, hidden_tracks as "excluded" from playlists where user_id = $1${changes ? " and id = any($2::uuid[])" : ""}`,
+      changes ? [me.id, changes.playlists] : [me.id]),
+    changes ? changes.saved : query(`select kind, item_id as "itemId", data, at::float8 as at, removed from saved_items where user_id = $1`, [me.id]),
   ]);
   if(!body.supportsConditions) for(const playlist of playlists) {
     if(playlist.sections.some((r:{groups?:unknown})=>r.groups)) {
@@ -506,7 +556,7 @@ signedIn.post("/sync", async (c) => {
     }
   }
   const shared=body.supportsConditions && body.watchedRooms.length ? await watchedRules(me.id,body.watchedRooms) : undefined;
-  return c.json({ playlists, saved, shared });
+  return c.json({ playlists, saved, shared, more: changes?.more ?? false });
 });
 
 app.route("/", signedIn as unknown as Hono<Env>);

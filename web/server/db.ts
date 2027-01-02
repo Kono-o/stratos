@@ -7,6 +7,9 @@ export const pool = new pg.Pool({
   idleTimeoutMillis: 10_000,
 });
 
+// A pooled connection can be closed by the database while idle. Unhandled, that would end the process.
+pool.on("error", (error) => console.error("Idle database connection closed", error.message));
+
 export async function query<T extends pg.QueryResultRow>(sql: string, values: unknown[] = []): Promise<T[]> {
   return (await pool.query<T>(sql, values)).rows;
 }
